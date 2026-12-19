@@ -87,3 +87,16 @@
 2. **登录助手多提供方**：静默认证支持 **Microsoft / Google / GitHub**，按配置顺序（默认 microsoft → google → github）尝试；某提供方出现密码/邮箱/用户名输入框即 `needs-credentials`，服务自动切下一个提供方，最多 3 次；全部失败才提示手动登录。自动点击账号磁贴/同意按钮；Apple（按用户要求）与 Passkey 不参与自动点击。可见绑定窗口不自动提交提供方，用户可手动点任意按钮登录，只负责检测成功并关闭。`ALLOWED_PROVIDERS` 白名单拒绝 apple。单测新增 `auth-fallback.test.mjs` 3 条；Node 16/16、Rust 13/13。
 3. **文案**：登录助手标题改为「完成登录后将自动返回」/「登录一次，保存会话以便以后自动恢复」；WebUI/通知/状态文案中的“Microsoft 登录”统一改为“登录/已保存的账户会话”（README 列出支持提供方）。
 4. 部署：`scripts/deploy.sh` 热部署成功（manifest 26 文件校验通过；APK 安装后设备 base.apk md5 与仓库 `e135a206…` 一致）。**注意**：`pm install -r` 会终止登录助手进程，更新后需再次在桌面打开一次登录助手以恢复常驻服务（本次部署后 `pidof` 为空，属预期）。
+
+
+## 8. 18:18 修订（关于卡 / 隐藏 APK 与唤醒豁免 / AGPL / GitHub / 品牌）
+
+1. **关于卡与品牌**：WebUI 关于卡按 dualwifi 的 about 卡结构重写（hero + 品牌缩略图 + 开发者 / 项目信息 / 致谢 / 说明），缩略图复用左上角盾牌 SVG（测试断言两者 path 完全一致）；顶栏突出 `beta1001` 版本胶囊、作者 `Analytical_CN`、`Rust` 徽标。登录助手使用同款盾牌图标（自适应 `@mipmap/ic_launcher` + 登录窗口顶栏 `ic_brand`）。
+2. **dualwifi 的 APK 隐藏与唤醒豁免机制**（代码调研结论）：
+   - 隐藏：`AndroidManifest` 不声明 MAIN/LAUNCHER（桌面无图标）；Activity `excludeFromRecents` + `android:permission="android.permission.DUMP"` + 自定义 action（root/system 才能拉起）；Service/Receiver 同样 `exported + DUMP`；`am start --user current -n pkg/.Activity -a custom.OPEN` 由守护拉起。
+   - 唤醒 / 后台限制：`pm grant POST_NOTIFICATIONS` + `appops set pkg START_FOREGROUND/RUN_IN_BACKGROUND/RUN_ANY_IN_BACKGROUND/SYSTEM_ALERT_WINDOW/WAKE_LOCK allow` + `cmd deviceidle whitelist +pkg`；specialUse 前台服务 `START_STICKY` 常驻通知；app 在前台时自行 `startForegroundService`（绕开 ZUI 对 root 冷启动组件的拦截）；dualwifi 另由 root 守护持 `WifiManager.WIFI_MODE_FULL_HIGH_PERF WifiLock` 防息屏挂起 WLAN（与 APK 无关）。
+   - 实测：给登录助手设置全部 AppOps 豁免 + Doze 白名单后，ZUI 仍拒绝 root `am start-foreground-service`（`ZuiAutoRunManager ... targetPackage=com.analyticalcn.tailscalednext`），说明豁免位不解除 ZUI 的冷启动拦截；因此保留「用户手动打开一次 + 前台自启 FGS + 守护广播」主路径。
+   - Next 实现：登录助手改为默认隐藏（MANIFEST 无 LAUNCHER、`@mipmap/ic_launcher`、Activity 自定义 action `com.analyticalcn.tailscalednext.OPEN` + DUMP + excludeFromRecents + 完整 configChanges）；新增默认 `enabled=false` 的 `LaunchAlias` 桌面别名；`nextd auth-open` 用 `am start --user current -n pkg/.LoginActivity -a ...OPEN` 拉起，失败则 `pm enable` 别名并尝试 `monkey`，仍失败则保留桌面图标提示用户点开；LoginActivity 打开后立即自禁用别名（重新隐藏）。静默认证期间持 120 s 上限的 `PARTIAL_WAKE_LOCK`，结束/销毁释放；守护启动时自动补齐全部 AppOps/Doze 豁免。设备验证：`resolve-activity MAIN/LAUNCHER` 返回 `No activity found`（默认隐藏生效）；appops 5 项全部 `allow`；`dumpsys deviceidle whitelist` 含 `com.analyticalcn.tailscalednext`；`nextd.log` 出现 `helper exemptions applied`；模块状态 `Running/ok`。**未验证**：`am start` 拉起隐藏 Activity 的实机结果（需切前台，按用户规则未擅自触发）——WebUI 按钮会走上述成功/图标兜底路径。
+3. **许可 / 发行**：`LICENSE` 换为 AGPL-3.0 全文；`module.yaml` `AGPL-3.0-only`；APK `assets/LICENSE` 随包；`module.prop` 新增 `updateJson=https://raw.githubusercontent.com/Analytical-CN/Tailscaled-Next/main/update.json`；新增 `update.json`（beta1001 zip 指向 GitHub Release）；README / CHANGELOG / GitHub About 分别按「门面使用文档 / 版本变更轨迹 / 一句话定位与 topic」撰写。
+4. 测试：Rust 13/13；Node 20/20（新增隐藏清单、豁免、品牌、许可/更新通道、关于卡图标一致性断言）。模块 manifest 26 文件校验通过；APK 已 `pm install -r`。
+5. TUN 说明：本模块**没有重写 TUN**；数据面复用 Tailscale 官方引擎（含 WayneShao 兼容补丁 1.106.5-kst2），自研的是 Rust 控制面、WebUI 与登录助手；已在 README/关于卡/CHANGELOG 明示。

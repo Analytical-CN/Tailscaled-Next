@@ -854,9 +854,13 @@ impl Daemon {
             .filter(|s| !s.is_empty())
             .map(String::from)
             .or_else(|| self.ensure_auth_url());
-        let comp = format!("{}/.LoginActivity", self.cfg.auth_package);
-        let mut args = vec!["start", "-n", &comp];
         let url_owned = url.unwrap_or_default();
+        let action = format!("{}.OPEN", self.cfg.auth_package);
+        let comp = format!("{}/.LoginActivity", self.cfg.auth_package);
+        // Dualwifi-style explicit start: hidden activity, custom action, DUMP-protected,
+        // compatible with root am. Falls back to the temporary launcher alias when
+        // a ROM blocks background activity starts.
+        let mut args: Vec<&str> = vec!["start", "--user", "current", "-n", &comp, "-a", &action];
         if !url_owned.is_empty() {
             args.push("--es");
             args.push("auth_url");
@@ -864,11 +868,19 @@ impl Daemon {
         }
         let (code, out, err) = util::capture_timeout(8, Self::am_bin(), &args)?;
         let combined = format!("{} {}", out.trim(), err.trim());
-        if code == 0 && !combined.contains("Error:") && !combined.contains("Exception") && !combined.contains("Permission Denial") {
+        let launched = code == 0
+            && combined.contains("Starting:")
+            && !combined.contains("Error")
+            && !combined.contains("Exception")
+            && !combined.contains("Permission Denial");
+        if launched {
             return Ok(json!({"ok": true, "message": "已打开登录助手，请完成登录后关闭窗口"}));
         }
-        // ZUI may block starts from com.android.shell; fall back to monkey
-        // before telling the user to open the launcher icon manually.
+        log_info(&format!("helper activity start via am failed: {}", util::redact_line(&combined)));
+        // Re-enable the hidden launcher alias, then try monkey once. If monkey is
+        // also blocked the icon stays visible so the user can tap it manually.
+        let alias = format!("{}/.LaunchAlias", self.cfg.auth_package);
+        let _ = util::capture_timeout(5, "pm", &["enable", &alias]);
         if let Ok((mcode, mout, _)) = util::capture_timeout(
             8,
             "monkey",
@@ -878,10 +890,10 @@ impl Daemon {
                 return Ok(json!({"ok": true, "message": "已打开登录助手，请完成登录后关闭窗口"}));
             }
         }
-        Err(format!(
-            "系统限制后台拉起界面，请手动打开桌面上的“Tailscaled Next 登录助手”应用完成绑定（{}）",
-            util::redact_line(&combined).chars().take(120).collect::<String>()
-        ))
+        Ok(json!({
+            "ok": true,
+            "message": "系统限制后台拉起界面，已临时在桌面显示“Tailscaled Next 登录助手”图标，请从桌面点击打开完成登录"
+        }))
     }
 
     fn get_auth_url(&mut self) -> Result<String, String> {
@@ -1367,6 +1379,31 @@ impl Daemon {
     }
 }
 
+/// System exemption bits that let the helper survive Doze / background limits,
+/// matching what dualwifi grants for its portal APK. These do not bypass the
+/// vendor auto-run check for a cold process start; the helper still needs to be
+/// opened once (from WebUI or the temporary launcher alias) to start its FGS.
+fn ensure_helper_exemptions(pkg: &str) {
+    let commands: Vec<Vec<String>> = vec![
+        vec!["pm".into(), "grant".into(), pkg.into(), "android.permission.POST_NOTIFICATIONS".into()],
+        vec!["appops".into(), "set".into(), pkg.into(), "START_FOREGROUND".into(), "allow".into()],
+        vec!["appops".into(), "set".into(), pkg.into(), "RUN_IN_BACKGROUND".into(), "allow".into()],
+        vec!["appops".into(), "set".into(), pkg.into(), "RUN_ANY_IN_BACKGROUND".into(), "allow".into()],
+        vec!["appops".into(), "set".into(), pkg.into(), "SYSTEM_ALERT_WINDOW".into(), "allow".into()],
+        vec!["appops".into(), "set".into(), pkg.into(), "WAKE_LOCK".into(), "allow".into()],
+        vec!["cmd".into(), "deviceidle".into(), "whitelist".into(), format!("+{pkg}")],
+    ];
+    for cmd in commands {
+        let refs: Vec<&str> = cmd.iter().map(String::as_str).collect();
+        match util::capture_timeout(5, &refs[0], &refs[1..]) {
+            Ok((0, _, _)) => {}
+            Ok((code, _, err)) => log_info(&format!("helper exemption failed ({code}): {} ({})", cmd.join(" "), err.trim())),
+            Err(e) => log_info(&format!("helper exemption error: {} ({e})", cmd.join(" "))),
+        }
+    }
+    log_info("helper exemptions applied");
+}
+
 pub fn run(boot: bool) -> i32 {
     if paths::ensure_dirs().is_err() {
         eprintln!("无法创建数据目录");
@@ -1457,8 +1494,9 @@ pub fn run(boot: bool) -> i32 {
     ));
     d.write_runtime();
     d.tick();
-    if d.enabled && d.wanted && d.tailscaled.is_none() && d.next_restart_at <= util::now_secs() {
-        // tick already attempted; if it failed, next_restart_at is in the future.
+    let pkg_for_exempt = d.cfg.auth_package.clone();
+    if health::package_installed(&pkg_for_exempt) {
+        thread::spawn(move || ensure_helper_exemptions(&pkg_for_exempt));
     }
     d.run_loop();
     log_info("daemon stopped");

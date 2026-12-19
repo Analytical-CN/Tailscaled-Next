@@ -1,127 +1,123 @@
 # Tailscaled Next
 
-在 root 的 Android 上运行 Tailscale 守护进程，**不占用系统 VPN 槽位（无 VPN 图标）**；核心逻辑用 Rust 重写，WebUI 为自包含中文界面。
+[![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
+![Platform](https://img.shields.io/badge/platform-Android%20arm64%20%2F%20KernelSU-3ddc84.svg)
+![Core](https://img.shields.io/badge/core-Rust%20nextd-dea584.svg)
 
-| 项 | 值 |
-|---|---|
-| 模块 ID | `tailscaled-next`（KernelSU 模块 ID 不允许空格，用户可见名称仍为 Tailscaled Next） |
-| 版本 | `beta1001`（versionCode `1001`） |
-| 作者 | Analytical_CN |
-| 持久数据 | `/data/adb/tailscaled-next`（与旧 `kernelsu-tailscaled` 隔离） |
-| 模块目录 | `/data/adb/modules/tailscaled-next` |
-| 支持架构 | arm64-v8a（AArch64） |
-| 引擎 | 内置 Android 兼容引擎 `1.106.5-kst2`；支持在 WebUI 手动更新官方引擎 |
-| 许可 | BSD-3-Clause；第三方许可见 `LICENSE`、`NOTICE`、`Tailscale-LICENSE.txt` |
+**无 VPN 图标的 root Tailscale 模块。** Rust 控制面 + 中文 WebUI + 登录过期自动恢复。
+在 KernelSU / SukiSU 环境下直接以 root 运行 `tailscaled`（原生 TUN），不注册 `VpnService`，状态栏没有 VPN 图标；登录过期时自动使用登录助手里保存的会话静默重连。
 
-## 相比 kernelsu-tailscaled 的保留项
+> 模块 ID：`tailscaled-next` · 版本：`beta1001` · 作者：[Analytical_CN](https://github.com/Analytical-CN) · 仅 arm64-v8a · [AGPL-3.0](LICENSE)
 
-- 原生 TUN 模式（`--tun=tailscale0`），root 直接运行 tailscaled，没有 `VpnService`，状态栏无 VPN 图标。
-- 中文 WebUI（默认中文，暗/亮跟随系统），访问官方 Tailscale 面板（`http://127.0.0.1:8088/`）。
-- 手动更新引擎：检查官方最新版本 → 下载并校验 SHA-256 → 应用并自动回滚失败。
-- 局域网模式：`auto` / `local` / `tailscale`，通过兼容引擎的 `KST_LOCAL_LAN_TUN` / `KST_LAN_MODE` 生效。
-- 保留 `module.conf` 中旧模块字段：`MODE`、`TUN_NAME`、`LAN_MODE`、`TAILSCALE_PORT`、`WEB_LISTEN`、`SOCKS_LISTEN`、`CONTROL_PROXY`、`DEVICE_HOSTNAME`。
-- 首次启动自动复用 `/data/adb/kernelsu-tailscaled/tailscaled.state`（复制，不改动旧数据）；旧模块身份/登录可直接接续。
-- 日志脱敏、Taildrop、独立状态目录、不修改别的模块/系统路由。
+## 它是怎么工作的（诚实说明）
 
-## Next 特性
+| 层 | 来源 | 说明 |
+|---|---|---|
+| 控制面（生命周期、状态聚合、看门狗、自愈、引擎更新、日志脱敏） | **本仓库 Rust 自研 `nextd`** | 直接通过 unix socket 调 tailscaled 本地 API，不再用 shell 热路径 |
+| WebUI | **本仓库自研静态中文页面** | 无框架、无外链，约 47 KB，暗/亮主题 |
+| 登录助手（可选） | **本仓库 Java 自研 APK** | WebView 保存登录会话，隐藏桌面入口，常驻低优先级前台服务，收到广播后静默完成 auth URL |
+| 数据面 / TUN / WireGuard | **Tailscale 官方引擎 + WayneShao/KernelSU-Tailscaled 的 Android 兼容补丁（1.106.5-kst2）** | **没有重写 TUN 组件**；复用上游 `tailscaled` 二进制 |
+| 用户空间 helper | hev-socks5-tunnel（BSD-3-Clause） | 仅随包带的兼容组件；当前 native 模式不使用 |
 
-1. **Rust 核心 `nextd`**（约 0.6 MB 静态逻辑，无 shell 热路径）
-   - 直接通过 unix socket 请求 tailscaled 本地 API，状态查询不再 fork 进程链：`status` 中位数约 11 ms（原版约 609 ms）。
-   - 进程生命周期、web 面板、看门狗、登录恢复、引擎更新、日志读取都在一个进程内完成。
-   - 事件驱动主循环：SIGCHLD 自管道 + 10 s 健康巡查（登录异常时 2 s），无高频轮询。
-2. **直观状态结论**
-   - 主界面只显示一句结论 + 原因（运行正常 / 登录已过期 / 登录助手恢复中 / 网络异常 / 服务未运行 / 正在启动等），不需要读英文诊断码。
-   - 复杂检查（网卡地址、Peer 路由探测、配置、日志）收进「设置 → 详细诊断与日志」。
-   - 首屏先用 localStorage 快照立即绘制，再异步刷新；WebUI 资源全部本地、无外链、无框架（约 47 KB）。
-3. **登录过期自动静默恢复**
-   - 检测到 `BackendState=NeedsLogin`（或设备密钥到期）时，守护自动获取登录链接并通知已就绪的登录助手进程，用其 WebView 中保存的账户会话自动重连（按 `microsoft → google → github` 顺序尝试，凭据页出现即自动切换到下一个，不填密码）；成功后自动清理、记录上次成功时间。
-   - 失败有 15 s → 30 s → 60 s → 120 s → 240 s → 300 s 退避，3 次失败后提示用户打开登录助手手动认证一次。
-   - `AuthURL` 不写入状态 JSON、不写日志；日志里的 URL/密钥/token 统一替换为占位符。
-4. **连接稳定性 / 自愈**
-   - tailscaled 异常退出：SIGCHLD 事件即时感知 + 1–60 s 指数退避重启。
-   - web 面板消失：每 10 s 巡查（或操作时立即）拉起。
-   - 状态读写分离；守护短暂异常时 `nextd status` 仍可读取 tailscaled 本地 API 给出准确结论。
-5. **响应速度**
-   - 打开面板：`web-ensure` 9–10 ms（面板已在运行）或约 40 ms（重启面板）；不再阻塞在多次 shell 状态查询上。
-   - 重启命令：中位数约 0.36 s（原版约 1.13 s）；会话恢复 Running 的时间取决于 Tailscale 控制面握手（实测 9–15 s，新旧模块同量级，受网络影响，非本模块开销）。
-6. **登录助手 APK**
-   - `com.analyticalcn.tailscalednext`：一个可见 WebView（首次绑定/手动修复）+ 常驻低优先级前台服务（保存 cookie、接收守护广播、隐藏 1 px WebView 自动点击登录）。
-   - 首次需要在桌面打开一次「Tailscaled Next 登录助手」并完成一次登录（Microsoft / Google / GitHub 均可，Apple 与 Passkey 不参与自动点击）；之后登录过期可由守护自动恢复（无需打开界面）。
+上游来源与许可见 [NOTICE](NOTICE)、[Tailscale-LICENSE.txt](Tailscale-LICENSE.txt)。
 
-## 首次使用 / 登录绑定
+## 特性
 
-1. 在 KernelSU 管理器中安装 `Tailscaled-Next-beta1001.zip` 并重启（或使用 `scripts/deploy.sh` 直接热部署到设备）。
-2. 打开模块 WebUI，确认状态为「运行正常」。若复用旧模块状态，设备名与 Tailscale IP 保持不变。
-3. **绑定自动登录**（仅第一次）：在桌面打开「Tailscaled Next 登录助手」图标（或在 WebUI 点「打开登录助手」），在 WebView 中完成一次登录（Microsoft / Google / GitHub / Apple 等页面按钮均可手动选择；静默自动恢复支持 Microsoft / Google / GitHub）。登录成功后窗口自动关闭，系统会保留一条低优先级常驻通知「Tailscaled Next 登录助手 · 自动恢复已就绪」。
-   - 小米/联想 ZUI 等 ROM 会拦截从 root/shell 自动拉起未在前台的组件（`ZuiAutoRunManager: isAllowStart not allow start callingPackage=com.android.shell`）。因此登录助手必须由用户在桌面手动打开一次来启动常驻服务；之后守护通过显式广播触发，不再需要启动组件。
-   - 如果系统回收了登录助手进程（重启/清理后台后），后台自动恢复会失败并提示"登录助手未在后台运行"，再次打开一次登录助手即可。
-4. 登录过期时：状态页会显示「登录已过期 → 正在自动恢复登录…」，成功后自动回到「运行正常」。
+- **无 VPN 图标**：root 直接运行原生 TUN，`--tun=tailscale0`，不占系统 VPN 槽位。
+- **秒开 WebUI**：`status` p50 **11 ms**（旧模块 608 ms），`web-ensure` 9 ms，`web-restart` 40 ms；首屏先用本地快照绘制再刷新。
+- **结论式状态页**：直接显示「运行正常 / 登录已过期 / 正在自动恢复登录… / 网络连接异常 / 服务未运行」及原因；复杂检查收进「设置 → 详细诊断与日志」。
+- **登录过期自动静默恢复**：支持 **Microsoft / Google / GitHub**（Apple、Passkey 不参与自动点击）；按提供方顺序尝试，遇到密码/邮箱输入页自动切换下一个，不会代填凭据；失败退避重试，全部失败才提示手动登录。
+- **手动更新引擎**：检查官方最新版本 → 下载并 SHA-256/版本校验 → 原子切换 → 失败自动回滚；可一键恢复内置兼容引擎。
+- **局域网模式**：`自动` / `本地优先` / `Tailscale` 三选一（依赖兼容引擎的 `KST_LOCAL_LAN_TUN` / `KST_LAN_MODE`）。
+- **稳定与自愈**：SIGCHLD 事件驱动 + 10 s 健康巡查；tailscaled 崩溃 1–60 s 退避重启；web 面板自动拉起；Android 无 `/etc/resolv.conf` 时自动关闭 `accept-dns`，不再误报网络异常。
+- **旧状态复用**：首次启动自动复制旧 `kernelsu-tailscaled` 的 `tailscaled.state`，沿用原节点身份与 IP；旧数据不删，可回滚。
+- **隐藏登录助手**：默认无桌面图标、无最近任务；WebUI「打开登录助手」通过 root 显式启动；若 ROM 拦截后台拉起，会临时显示桌面图标兜底，打开后自动收起。
 
-## 构建
+## 安装
 
-需要：Linux 主机、devkit（Rust 1.100 + aarch64-linux-android target + NDK + JDK17 + Android build-tools）。
+1. 从 [Releases](https://github.com/Analytical-CN/Tailscaled-Next/releases/latest) 下载 `Tailscaled-Next-beta1001.zip`。
+2. 在 KernelSU / SukiSU 管理器中刷入并重启（或直接用 `scripts/deploy.sh` 热部署到已连接设备）。
+3. 模块内置 `update.json` 更新通道，KernelSU 管理器可直接检查更新。
+4. 旧 `kernelsu-tailscaled` 会被停止并标记 `disable`，其数据 `/data/adb/kernelsu-tailscaled` 保留；新数据在 `/data/adb/tailscaled-next`。
 
-```sh
-cd "Tailscaled Next/Tailscaled Next-src"
-bash scripts/build.sh          # 产物 build/Tailscaled-Next-beta1001.zip
-rust_env... ; (cd core && cargo test)      # Rust 单测 12 条
-node --test tests/*.test.mjs               # WebUI/模块测试 13 条
-```
+## 登录助手（自动恢复登录）
 
-`vendor/` 内的引擎载荷来自 `WayneShao/KernelSU-Tailscaled` v2.0.7 Release（`tailscale-arm64` / `tailscaled-arm64` / `hev-socks5-tunnel-linux-arm64`），SHA-256 与上游 `files/manifest.sha256` 一致。
+**首次使用需要绑定一次：**
 
-## 部署与回滚
+1. 打开模块 WebUI → 状态页或设置页点「打开登录助手」。
+   - 正常会直接弹出登录助手（无桌面图标）。
+   - 若系统拦截后台拉起，会自动启用临时桌面图标「Tailscaled Next 登录助手」，从桌面点开即可；打开后图标自动隐藏。
+2. 在登录窗口完成一次登录（Microsoft / Google / GitHub 均可；页面上的其他登录方式也可手动点击）。成功后窗口自动关闭，通知栏保留一条低优先级常驻通知「自动恢复已就绪」。
+3. 之后 Tailscale 登录过期（`NeedsLogin` 或密钥到期）时，守护自动获取 auth URL → 向已运行的登录助手发广播 → 1 px 隐藏 WebView 用已保存会话完成登录并点击账号/保持登录确认 → 恢复 `Running`。
 
-```sh
-bash scripts/deploy.sh        # 推送、停用旧 kernelsu-tailscaled、安装新模块与登录助手、启动
-bash scripts/rollback.sh      # 停止 Next，重新启用并启动 kernelsu-tailscaled
-```
+注意事项：
 
-`deploy.sh` 不会删除旧模块的数据（`/data/adb/kernelsu-tailscaled` 与 `/data/adb/modules/kernelsu-tailscaled` 保留，只写 `disable` 文件）；新模块数据在 `/data/adb/tailscaled-next`。回滚后旧模块可继续使用原身份。
+- 登录助手需要至少打开过一次以启动常驻前台服务（ZUI 等 ROM 会拦截 root 冷启动组件；助手用「常驻服务 + 显式广播」规避，并设置 `START_FOREGROUND` / `RUN_IN_BACKGROUND` / `RUN_ANY_IN_BACKGROUND` / `SYSTEM_ALERT_WINDOW` / `WAKE_LOCK` AppOps 与 Doze 白名单）。
+- 静默认证期间助手持有时限性 `PARTIAL_WAKE_LOCK`，结束即释放。
+- 重启设备或系统清理掉助手进程后，后台自动恢复会失败并提示；从 WebUI 再打开一次登录助手即可。
+- 登录助手包含 WebView 保存的登录 cookie，属敏感数据；不收集、不上传。
 
-## 诊断与命令
+## WebUI 页面
+
+- **状态**：结论卡 + 原因 + 主操作（打开面板 / 重启 / 登录 / 启动）、自动恢复登录卡（状态 / 重试 / 打开助手）、连接信息（设备名、tailnet、在线节点、密钥到期、局域网模式、引擎版本）。
+- **引擎**：当前/内置/最新/待应用版本，检查更新、下载并校验、应用并重启、恢复内置引擎。
+- **设置**：局域网访问模式、自动恢复登录开关、服务控制（重启/停止/禁用/启用）、详细诊断与日志（慢路径检查收在这里）、关于卡（版本、作者、GitHub、AGPL-3.0、致谢）。
+
+## 命令与数据
 
 ```sh
 M=/data/adb/modules/tailscaled-next/bin/nextd
 $M status          # 快速状态 JSON（schemaVersion 3）
 $M restart|start|stop|enable|disable|toggle
-$M web-ensure      # 确保 127.0.0.1:8088 就绪并返回 JSON（url/ready/ms）
-$M auth-retry      # 立即重试自动恢复登录
-$M auth-open       # 尝试打开登录助手界面
-$M auth-url        # 获取当前登录链接（JSON）
+$M web-ensure      # 确保 127.0.0.1:8088 就绪并返回 JSON
+$M auth-retry      # 立即重试自动恢复
+$M auth-open       # 打开登录助手
+$M auth-url        # 当前登录链接（JSON）
 $M engine-status|engine-check|engine-prepare|engine-apply|engine-reset
 $M logs            # 脱敏日志
-$M diagnostics     # 详细诊断（慢路径，WebUI 设置页调用）
+$M diagnostics     # 详细诊断（慢路径）
 ```
 
-配置：`/data/adb/tailscaled-next/config/module.conf`（首次启动从内置模板复制）；局域网覆盖 `/data/adb/tailscaled-next/config/lan-mode`；Next 设置 `/data/adb/tailscaled-next/config/next-settings.json`（`autoAuth`）。
+数据目录 `/data/adb/tailscaled-next`：`tailscaled.state`、`config/module.conf`、`config/next-settings.json`、`config/lan-mode`、`logs/`、`run/`、`engines/`、`engine-current` 等。配置文件格式与旧模块兼容。
 
-## 适用范围与限制（beta1001）
+## 性能（实测，同机 Y700 / Android 16 / 双 Wi-Fi）
 
-详见 `docs/scope.md`。要点：
+| 指标 | kernelsu-tailscaled 2.0.7 | Tailscaled Next beta1001 |
+|---|---:|---:|
+| `status` p50 | 608.5 ms | **11 ms** |
+| `web-restart` p50 | 939 ms | **40 ms** |
+| 打开面板 `web-ensure` | 无等价快路径 | **9 ms** |
+| `restart` 命令 p50 | 1126 ms（n=3） | **364 ms**（n=9） |
+| 空载控制层进程 | 3（sh + 2×awk） | **1（nextd）** |
+| 控制层 PSS / 120 s CPU | 3.1 MB / 27 ticks | **1.3–1.4 MB / 8 ticks** |
 
-- 目标设备：arm64 Android 16（Y700 TB322FC）KernelSU/SukiSU，root 权限；其它 Android 版本/机型未验证。
-- `MODE=native` 完整支持；`MODE=userspace` 仅启动 `tailscaled --tun=userspace-networking` 与本地 SOCKS5（1055），不自动配置 hev-socks5-tunnel TUN 路由（较原版降级）。
-- 登录助手依赖 WebView 保存的账户会话（静默重试顺序 Microsoft → Google → GitHub，不自动点击 Apple/Passkey）；首次绑定及进程被回收后需手动打开一次应用。ZUI/其它 ROM 的后台启动限制可能阻止从 root 自动拉起界面。
-- 自动恢复依赖网络可达 `login.tailscale.com` 与对应登录服务；需要验证码/密码时不会自动填写凭据，会切换到下一个提供方或提示手动登录。
-- 手动更新为官方引擎，默认不带本项目的 `KST_LOCAL_LAN_TUN` 兼容补丁（"自动/本地优先"局域网模式仅在引擎实现或兼容该开关时生效）；更新失败自动回滚，并可一键恢复内置兼容引擎。
+`restart` 后真正回到 `Running` 约 9–15 s，取决于 Tailscale 控制面握手，新旧模块同量级；稳态对照是 120 s 短窗，未做 30 min 长跑。完整证据与限制见 [docs/verification-beta1001.md](docs/verification-beta1001.md)。
 
-## 目录结构
+## 适用范围
 
+详见 [docs/scope.md](docs/scope.md)。要点：Y700 TB322FC / Android 16 / SukiSU 实测；arm64 only；`MODE=native` 完整支持，`userspace` 仅 SOCKS5；手动更新的官方引擎不带本项目的 LAN 兼容补丁（失败自动回滚，可恢复内置引擎）；自动恢复依赖登录助手保存的会话与网络可达登录服务。
+
+## 构建 / 开发
+
+```sh
+# 依赖：Rust 1.100 + aarch64-linux-android target + Android NDK + JDK17 + Android build-tools + Node
+bash scripts/build.sh          # 产物 build/Tailscaled-Next-beta1001.zip
+(cd core && cargo test)        # Rust 单测 13 条
+node --test tests/*.test.mjs   # WebUI/模块/多提供方/DNS/隐藏与品牌断言 20 条
+bash scripts/deploy.sh         # 热部署到 USB 设备（默认 HA2A00BA）
+bash scripts/rollback.sh       # 回滚到 kernelsu-tailscaled
 ```
-core/        Rust nextd（config/localapi/health/engine/status/daemon）
-auth-app/    Android WebView 登录助手（Java，手工构建）
-web/         静态中文 WebUI（index.html + app.js/logic.js/style.css）
-scripts/     build.sh / deploy.sh / rollback.sh
-tests/       node:test 静态与逻辑测试
-vendor/      上游引擎二进制（SHA-256 锁定）
-docs/        适用范围、验证记录
-```
 
-## 致谢与许可
+`vendor/` 需要放置上游 v2.0.7 Release 的引擎文件（`tailscale-arm64`、`tailscaled-arm64`、`hev-socks5-tunnel-linux-arm64` 与 `VERSION.txt`），SHA-256 记录在 `vendor/upstream-sha256.txt`（源码仓库不提交二进制）。登录助手 APK 位于 `auth-app/`，用 `auth-app/build.sh` 手工构建（aapt2 + javac + d8 + apksigner，无 Gradle）。
 
-- Tailscale 官方引擎与协议（BSD-3-Clause）
-- [WayneShao/KernelSU-Tailscaled](https://github.com/WayneShao/KernelSU-Tailscaled)（本项目的兼容引擎、配置字段与产品思路来源）
-- ryukora/Magisk-Tailscaled、ANASFANANI 等上游作者
-- hev-socks5-tunnel（MIT，随包附带，用于兼容配置；beta1001 暂未接线用户空间 TUN）
-- KernelSU / SukiSU WebUI 桥
+## 致谢
+
+- [Tailscale](https://github.com/tailscale/tailscale)：daemon / CLI / 协议（BSD-3-Clause）
+- [WayneShao/KernelSU-Tailscaled](https://github.com/WayneShao/KernelSU-Tailscaled)：Android 兼容引擎、配置字段与产品思路（BSD-3-Clause）
+- [ryukora/Magisk-Tailscaled](https://github.com/ryukora/Magisk-Tailscaled)、ANASFANANI 等原作者
+- hev-socks5-tunnel（BSD-3-Clause）
+- KernelSU / SukiSU 管理器
+
+## 许可
+
+本项目以 **AGPL-3.0-only** 发布，全文见 [LICENSE](LICENSE)。随包分发的第三方组件保留各自许可与版权声明，见 [NOTICE](NOTICE)。

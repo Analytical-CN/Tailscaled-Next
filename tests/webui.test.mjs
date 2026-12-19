@@ -101,3 +101,24 @@ test("webui source files stay small for quick first paint", () => {
     assert.ok(size < 60_000, `${file} is ${size} bytes`);
   }
 });
+
+
+test("brand header shows version, author and Rust badge; about card reuses the top-left mark", () => {
+  assert.match(indexHtml, /class="brand-row"/);
+  assert.match(indexHtml, /id="version" class="version"/);
+  assert.match(indexHtml, /class="badge-rust"[^>]*>Rust</);
+  assert.match(indexHtml, /作者 <b>Analytical_CN<\/b>/);
+  assert.match(indexHtml, /id="about-card"/);
+  assert.match(indexHtml, /class="about-hero"/);
+  assert.match(indexHtml, /class="about-logo"/);
+  assert.match(indexHtml, /AGPL-3\.0/);
+  assert.match(indexHtml, /github\.com\/Analytical-CN\/Tailscaled-Next/);
+  assert.doesNotMatch(indexHtml, /hev-socks5-tunnel<\/b><span>[^<]*MIT/);
+  const topbarSvg = indexHtml.match(/class="brand-mark"[\s\S]*?<svg([\s\S]*?)<\/svg>/)?.[1] || "";
+  const aboutSvg = indexHtml.match(/class="about-logo"[\s\S]*?<svg([\s\S]*?)<\/svg>/)?.[1] || "";
+  assert.ok(topbarSvg.length > 50 && aboutSvg.length > 50);
+  const path = (s) => (s.match(/d="[^"]+"/g) || []).join("|");
+  assert.equal(path(aboutSvg), path(topbarSvg));
+  assert.match(appJs, /Tailscaled-Next/);
+  assert.match(appJs, /about-card/);
+});

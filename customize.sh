@@ -37,8 +37,10 @@ fi
 if [ -f "$MODPATH/auth/tailscaled-next-auth.apk" ]; then
   ui_print "- Installing login helper"
   pm install -r "$MODPATH/auth/tailscaled-next-auth.apk" >/dev/null 2>&1 || true
-  appops set "$DEVKIT_PKG" SYSTEM_ALERT_WINDOW allow >/dev/null 2>&1 || true
   pm grant "$DEVKIT_PKG" android.permission.POST_NOTIFICATIONS >/dev/null 2>&1 || true
+  for op in START_FOREGROUND RUN_IN_BACKGROUND RUN_ANY_IN_BACKGROUND SYSTEM_ALERT_WINDOW WAKE_LOCK; do
+    appops set "$DEVKIT_PKG" "$op" allow >/dev/null 2>&1 || true
+  done
   cmd deviceidle whitelist +"$DEVKIT_PKG" >/dev/null 2>&1 || true
 fi
 

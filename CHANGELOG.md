@@ -1,20 +1,53 @@
 # Changelog
 
-## beta1001 (2026-12-19)
+本文件记录每个版本的变更内容与升级注意事项。安装与使用说明见 README，版本演进摘要见各节。
 
-首个 Tailscaled Next 版本。
+## beta1001 — 2026-12-19
 
-- 模块：`tailscaled-next` / 名称 `Tailscaled Next` / 作者 `Analytical_CN` / arm64-v8a。
-- Rust 核心 `nextd`：
-  - unix socket 直连 tailscaled 本地 API 聚合状态，`status` p50 11 ms（对照 kernelsu-tailscaled 2.0.7 的 608 ms）。
-  - 管理 tailscaled / web 子进程，SIGCHLD 自管道 + 10 s 巡查 + 1–60 s 退避。
-  - `web-ensure` 9 ms、`web-restart` 40 ms、`restart` 命令 p50 364 ms。
-  - 引擎：检查官方最新版、下载+SHA-256+版本校验、原子切换、失败回滚、恢复内置兼容引擎。
-  - 登录过期自动恢复状态机（attempting/cooldown/failed），触发登录助手广播，AuthURL 不入日志/状态输出。
-  - 日志脱敏与 512 KB 截断轮转；manifest 完整性校验。
-- 登录助手 APK `com.analyticalcn.tailscalednext`：
-  - 可见 WebView 绑定 Microsoft 会话；常驻低优先级前台服务；1 px 隐藏 WebView + 自动点击脚本（Microsoft 提供者、账户磁贴、保持登录确认）。
-  - 适配 ZUI 限制：不使用 root 直接拉起未运行组件，改为常驻进程 + 显式广播。
-- 中文 WebUI：状态 / 引擎 / 设置 三页；结论式状态卡、自动恢复登录卡、引擎手动更新、局域网模式、服务控制、详细诊断与日志；首屏 localStorage 快照，暗/亮主题，无外链/无框架，资源总量约 47 KB。
-- 兼容与迁移：复用旧 `kernelsu-tailscaled` 状态（复制），安装时停止并 disable 旧模块；保留旧数据以便回滚。
-- 测试与文档：Rust 单测 12 条、Node 测试 13 条；`docs/scope.md`、`docs/verification-beta1001.md`、构建/部署/回滚脚本。
+首个公开版本（versionCode `1001`，模块 ID `tailscaled-next`，作者 Analytical_CN，AGPL-3.0-only）。
+
+### 核心（Rust `nextd`）
+
+- 新增 Rust 控制守护与 CLI：unix socket 直连 tailscaled 本地 API 聚合状态；管理 tailscaled / web 子进程；SIGCHLD 事件 + 10 s 健康巡查；tailscaled 崩溃 1–60 s 指数退避重启；web 面板看门狗。
+- 状态聚合与结论判定：`ok / stopped / disabled / starting / needs-login / login-expired / needs-machine-auth / network-issue / degraded / daemon-down`。
+- 引擎管理：`engine-check / engine-prepare / engine-apply / engine-reset`，含官方 tarball SHA-256 与版本校验、状态备份、失败自动回滚。
+- 日志脱敏与 512 KB 截断轮转；`AuthURL` 与密钥/token 不进入状态输出与日志。
+
+### 登录恢复
+
+- 新增独立登录助手 APK（`com.analyticalcn.tailscalednext`）：可见 WebView 绑定 + 常驻低优先级前台服务 + 1 px 隐藏 WebView 自动完成 auth URL。
+- 静默登录支持 **Microsoft / Google / GitHub**（默认顺序 `microsoft → google → github`）；遇到密码/邮箱/用户名输入页即判定该提供方无会话并切换下一个，不自动填写凭据；全部失败回到手动提示。Apple 与 Passkey 不参与自动点击。
+- 登录失效自动恢复状态机：尝试中/冷却/失败（3 次后停自动），退避 15→30→60→120→240→300 s；恢复成功后记录 `lastSuccessAt`；`auth-retry` 可手动重置。
+- 隐藏助手（参考 dualwifi 做法）：默认无桌面图标、无最近任务、组件带 `DUMP` 权限；`LoginActivity` 通过自定义 action `com.analyticalcn.tailscalednext.OPEN` 启动；若 ROM 拦截后台拉起，守护会临时启用桌面别名图标兜底，打开后自动收起。
+- 系统豁免：安装/守护自动授予 `POST_NOTIFICATIONS`，设置 AppOps `START_FOREGROUND / RUN_IN_BACKGROUND / RUN_ANY_IN_BACKGROUND / SYSTEM_ALERT_WINDOW / WAKE_LOCK` 并加入 `deviceidle` 白名单；静默认证期间持时限性 `PARTIAL_WAKE_LOCK`。
+
+### 界面
+
+- 全新自研中文 WebUI（纯静态、无框架、无外链，约 47 KB）：状态 / 引擎 / 设置三页；暗/亮跟随系统；首屏 localStorage 快照立即绘制。
+- 顶栏突出显示模块版本、作者 Analytical_CN 与 `Rust` 徽标。
+- 关于卡按 dualwifi 风格重写（hero 品牌缩略图 + 开发者 + 项目信息 + 致谢 + 说明），使用与 WebUI 左上角相同的盾牌图标；链接包含 GitHub 仓库、Issues、AGPL-3.0 许可。
+- 登录助手使用与关于页相同的盾牌缩略图（自适应应用图标、通知图标、登录窗口顶栏）。
+- 登录助手标题与 WebUI 文案完成去 Microsoft 化（"完成登录后将自动返回" / "登录一次，保存会话以便以后自动恢复"）；支持提供方在设置说明中列出。
+
+### 修复
+
+- 修复子进程 stdout/stderr 管道未排空导致 tailscaled 写日志阻塞、启动耗时拖到 10 s+ 的问题（改为拉起读取线程并落盘）。
+- 修复首次启动路径漏迁移旧 `tailscaled.state` 的问题；迁移移入 `spawn_tailscaled` 入口，复用原节点身份。
+- 修复重新认证后 `CorpDNS=true` 且 Android 无 `/etc/resolv.conf` 导致的「网络连接异常」误报：此类 Health 视为 Android 预期提示（info），并在 `Running ∧ corpDNS=true ∧ 无 /etc/resolv.conf` 时自动执行 `tailscale set --accept-dns=false` 自愈。
+- 修复登录链接获取仅依赖 CLI stdout 缓冲的问题：改为轮询本地 API 的 `AuthURL` 并落盘 0600。
+- 兼容含空格工程路径的 APK 构建（javac/d8 改为 bash 数组传参）。
+
+### 打包与发行
+
+- 模块元数据：`updateJson` 指向本仓库 `update.json`；新增 `update.json` 更新通道。
+- 许可切换为 **AGPL-3.0-only**（`LICENSE`、`module.yaml`、关于卡、APK `assets/LICENSE`），第三方组件许可保留在 `NOTICE` / `Tailscale-LICENSE.txt`。
+- 新增构建/部署/回滚脚本与测试：Rust 13 条、Node 20 条。
+- 登录助手 APK 随模块包分发，安装脚本与守护自动完成授权与豁免配置。
+
+### 已知限制
+
+- 仅 arm64-v8a；Y700 TB322FC / Android 16 / SukiSU 实测，其它机型与管理器未验证。
+- `MODE=userspace` 仅 SOCKS5（不自动配置 hev-socks5-tunnel TUN 路由）。
+- 数据面与 TUN 复用 Tailscale 引擎（含上游 Android 兼容补丁），未自行重写；手动更新官方引擎后不带 `KST_LOCAL_LAN_TUN` 兼容补丁。
+- `restart` 后恢复 `Running` 约 9–15 s，由 Tailscale 控制面握手决定。
+- 登录助手需至少手动打开一次；被系统清理或重启后需重新打开一次；静默恢复需要已保存会话且网络可达登录服务。

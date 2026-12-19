@@ -12,3 +12,6 @@ temp/
 
 # 上游引擎二进制不纳入源码仓库（由 scripts/build.sh 校验后使用）
 vendor/
+
+# 构建时从根 LICENSE 复制进 APK assets
+auth-app/assets/LICENSE

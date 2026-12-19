@@ -33,3 +33,11 @@
 - 实际执行：Rust 单测 12/12；Node WebUI/模块测试 13/13；设备 `status/restart/web-ensure/web-restart/engine-check/engine-prepare/engine-apply/engine-reset/diagnostics/logs` 全部成功；`engine-apply`（官方 1.106.6）→ Running 成功，`engine-reset` → 内置 1.106.5 成功。
 - 登录过期端到端自动恢复：2026-12-19 17:55–17:57 已在设备上实际发生并成功恢复（日志：NeedsLogin → 自动触发登录助手 → 首次 62s 超时 → 17:57:01 自动重试 → 17:57:29 backend Running / auto login recovered）。首次超时原因未定位，退避重试后成功。
 - 结论：功能、性能与登录自动恢复端到端均已通过（单次事件样本）。
+
+
+## 4. beta1001 补充（18:18 修订）
+
+- 登录助手默认隐藏（无 MAIN/LAUNCHER）；从 WebUI「打开登录助手」由 `nextd` 用 `am start --user current -n pkg/.LoginActivity -a com.analyticalcn.tailscalednext.OPEN` 拉起。若 ROM 拦截后台 Activity 启动，守护会执行 `pm enable pkg/.LaunchAlias` 临时显示桌面图标（打开后 LoginActivity 自禁用别名恢复隐藏）；仍不可用时属适用范围外并给出手动提示。
+- 已为登录助手配置 POST_NOTIFICATIONS + AppOps（START_FOREGROUND / RUN_IN_BACKGROUND / RUN_ANY_IN_BACKGROUND / SYSTEM_ALERT_WINDOW / WAKE_LOCK）+ deviceidle 白名单；静默认证期间持时限 120 s 的 PARTIAL_WAKE_LOCK。ZUI 对 root 冷启动组件的拦截不受这些豁免影响（实测）；仍需用户至少打开一次助手以启动常驻前台服务。
+- 许可：项目代码及本仓库分发的登录助手/WebUI 为 AGPL-3.0-only；Tailscale 引擎（含修改版）与 hev-socks5-tunnel 为 BSD-3-Clause，详见 NOTICE / Tailscale-LICENSE.txt。
+- 数据面/TUN 未重写：复用 Tailscale 引擎。

@@ -28,8 +28,10 @@ chmod 0755 \"\$OLD/bin/\"* \"\$OLD\"/*.sh
 chmod 0644 \"\$OLD/module.prop\"
 chcon -R u:object_r:system_file:s0 \"\$OLD\" || true
 pm install -r \"\$OLD/auth/tailscaled-next-auth.apk\" >/dev/null 2>&1 || true
-appops set com.analyticalcn.tailscalednext SYSTEM_ALERT_WINDOW allow >/dev/null 2>&1 || true
 pm grant com.analyticalcn.tailscalednext android.permission.POST_NOTIFICATIONS >/dev/null 2>&1 || true
+for op in START_FOREGROUND RUN_IN_BACKGROUND RUN_ANY_IN_BACKGROUND SYSTEM_ALERT_WINDOW WAKE_LOCK; do
+  appops set com.analyticalcn.tailscalednext \"\$op\" allow >/dev/null 2>&1 || true
+done
 cmd deviceidle whitelist +com.analyticalcn.tailscalednext >/dev/null 2>&1 || true
 rm -rf $STAGE
 \"\$OLD/bin/nextd\" boot >/dev/null 2>&1 || true

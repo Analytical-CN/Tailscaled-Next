@@ -1,20 +1,31 @@
-Magisk Tailscaled
-Copyright (c) 2023 ANASFANANI, ryukora, WayneShao, and contributors.
+Tailscaled Next
+Copyright (c) 2026 Analytical_CN
+Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-only).
+See LICENSE for the full license text.
 
-This distribution includes the KernelSU JavaScript bridge, licensed under
-Apache License 2.0. The license text is bundled at
-webroot/licenses/Apache-2.0.txt.
+This project is an independent reimplementation of the module control plane
+and WebUI. It is not an official Tailscale or KernelSU product.
 
-This distribution includes Lucide icons under the ISC license and icons
-derived from Feather under the MIT license. The applicable notices and license
-texts are bundled at webroot/licenses/Lucide.txt.
+Third-party components bundled or invoked by this distribution:
 
-Tailscale and tailscaled binaries are distributed under the BSD 3-Clause
-license by Tailscale Inc and contributors. hev-socks5-tunnel is distributed
-under the BSD 3-Clause license by its respective authors. See LICENSE.
+1. Tailscale daemon and CLI binaries (including the modified Android
+   compatibility engine 1.106.5-kst2) are distributed under the BSD 3-Clause
+   license by Tailscale Inc. and contributors. The upstream license text is
+   included as Tailscale-LICENSE.txt. The compatibility engine originates from
+   WayneShao/KernelSU-Tailscaled (BSD-3-Clause) and retains its upstream
+   copyright notices.
 
-This release bundles a modified Tailscale 1.106.5 engine (1.106.5-kst2),
-built by this project, not an official Tailscale binary release. The patch
-and pinned source/build instructions are in engine/compat and
-scripts/build-compat-engine.sh in the source repository. The upstream
-copyright and BSD license are included at tailscale/Tailscale-LICENSE.txt.
+2. hev-socks5-tunnel is distributed under the BSD 3-Clause license by its
+   respective authors. It is bundled for the optional userspace SOCKS mode; the
+   default native mode does not use it.
+
+3. KernelSU / SukiSU provides the module runtime and WebUI bridge. The WebUI
+   bundle in this repository talks to the injected `window.ksu` bridge with a
+   small self-contained wrapper and does not bundle third-party JS libraries.
+
+4. The project is inspired by ryukora/Magisk-Tailscaled, WayneShao/
+   KernelSU-Tailscaled and ANASFANANI's original module work. Design ideas and
+   configuration field names follow those projects.
+
+No part of this project claims ownership of Tailscale, WireGuard, hev-socks5-tunnel,
+KernelSU, or any third-party trademark.

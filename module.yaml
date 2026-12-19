@@ -1,9 +1,9 @@
 schemaVersion: 1
 id: tailscaled-next
 name: Tailscaled Next
-summary: Tailscale for rooted Android without the VPN slot, with a Rust core, instant WebUI, and silent login recovery.
+summary: Root Tailscale without the VPN slot — Rust core, instant Chinese WebUI, silent login recovery, manual engine updates.
 description: README.md
-license: BSD-3-Clause
+license: AGPL-3.0-only
 tags: [network, vpn, tailscale]
 metamodule: false
 authors:

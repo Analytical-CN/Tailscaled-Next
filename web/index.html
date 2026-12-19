@@ -15,8 +15,12 @@
           <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v5c0 4.5-3 8.2-7 10-4-1.8-7-5.5-7-10V6l7-3z"/><path d="M9 12.2l2 2 4-4.2"/></svg>
         </div>
         <div class="brand-text">
-          <strong>Tailscaled Next</strong>
-          <span id="version" class="version">beta1001</span>
+          <div class="brand-row">
+            <strong>Tailscaled Next</strong>
+            <span id="version" class="version">beta1001</span>
+            <span class="badge-rust" title="核心逻辑使用 Rust 编写">Rust</span>
+          </div>
+          <div class="brand-sub">作者 <b>Analytical_CN</b><span class="sep">·</span>无 VPN 图标的后台 Tailscale</div>
         </div>
       </div>
       <button id="refresh" class="icon-btn" type="button" aria-label="刷新状态">
@@ -137,10 +141,44 @@
           <pre id="diag-output" class="output" hidden></pre>
         </div>
 
-        <div class="card about">
-          <h2>关于</h2>
-          <p class="muted small">Tailscaled Next <span id="about-version">beta1001</span> · 作者 Analytical_CN<br>Rust 核心 · 无 VPN 图标 · 独立状态目录与登录会话<br>基于 WayneShao/KernelSU-Tailscaled 与 Tailscale 开源项目思路重写。</p>
-        </div>
+        <section class="card about" id="about-card" aria-label="关于">
+          <div class="about-hero">
+            <div class="about-logo" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v5c0 4.5-3 8.2-7 10-4-1.8-7-5.5-7-10V6l7-3z"/><path d="M9 12.2l2 2 4-4.2"/></svg>
+            </div>
+            <div class="about-title">Tailscaled Next</div>
+            <div class="about-ver" id="about-ver">beta1001 · by Analytical_CN</div>
+            <div class="about-tag">Rust 核心 · 无 VPN 图标的 root Tailscale · 登录过期自动恢复</div>
+          </div>
+          <div class="about-group">
+            <div class="ag-t">开发者</div>
+            <div class="about-item">
+              <div class="t"><b>Analytical_CN</b><span>Rust 核心 · 守护进程 / 中文 WebUI / 登录助手</span></div>
+            </div>
+          </div>
+          <div class="about-group">
+            <div class="ag-t">项目信息</div>
+            <button type="button" class="about-item" data-url="https://github.com/Analytical-CN/Tailscaled-Next">
+              <div class="t"><b>GitHub 仓库</b><span>github.com/Analytical-CN/Tailscaled-Next</span></div>
+              <span class="go" aria-hidden="true">›</span>
+            </button>
+            <button type="button" class="about-item" data-url="https://github.com/Analytical-CN/Tailscaled-Next/issues">
+              <div class="t"><b>问题反馈</b><span>在仓库提交 Issue，附机型与复现步骤</span></div>
+              <span class="go" aria-hidden="true">›</span>
+            </button>
+            <button type="button" class="about-item" data-url="https://github.com/Analytical-CN/Tailscaled-Next/blob/main/LICENSE">
+              <div class="t"><b>开源许可</b><span>AGPL-3.0 · 点按查看许可全文</span></div>
+              <span class="go" aria-hidden="true">›</span>
+            </button>
+          </div>
+          <div class="about-group">
+            <div class="ag-t">致谢</div>
+            <div class="about-item"><div class="t"><b>Tailscale</b><span>数据面引擎与协议 · BSD-3-Clause</span></div></div>
+            <div class="about-item"><div class="t"><b>WayneShao / KernelSU-Tailscaled</b><span>Android 兼容引擎与模块设计底座</span></div></div>
+            <div class="about-item"><div class="t"><b>hev-socks5-tunnel</b><span>用户空间转发组件 · BSD-3-Clause</span></div></div>
+          </div>
+          <p class="about-note">状态与配置仅保存在设备本地；模块不收集、不上传你的登录凭据或流量。核心控制逻辑以 Rust 编写，数据面复用 Tailscale 引擎。</p>
+        </section>
       </section>
     </main>
 

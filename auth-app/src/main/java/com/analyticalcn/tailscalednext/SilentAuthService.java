@@ -11,6 +11,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.WindowManager;
@@ -45,6 +46,7 @@ public class SilentAuthService extends Service {
     private int providerIndex = 0;
     private String pendingUrl = "";
     private AuthWeb.BaseClient client;
+    private PowerManager.WakeLock wakeLock;
 
     private final Runnable timeout = new Runnable() {
         @Override
@@ -155,6 +157,18 @@ public class SilentAuthService extends Service {
         }
         pendingUrl = url;
         providerIndex = 0;
+        try {
+            PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+            if (pm != null) {
+                if (wakeLock == null) {
+                    wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "TSNext:silentAuth");
+                    wakeLock.setReferenceCounted(false);
+                }
+                if (!wakeLock.isHeld()) wakeLock.acquire(120_000L);
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "wakelock acquire failed", t);
+        }
         updateNotification("Tailscaled Next", "正在使用已保存的账户自动恢复登录…", CHANNEL_RUN);
         Log.i(TAG, "silent auth requested; providers=" + providers);
         startAttempt();
@@ -247,6 +261,10 @@ public class SilentAuthService extends Service {
     private void completeAuth(final String reason) {
         handler.removeCallbacks(timeout);
         authActive = false;
+        try {
+            if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
+        } catch (Throwable ignored) {
+        }
         handler.post(new Runnable() {
             @Override
             public void run() {
@@ -279,6 +297,10 @@ public class SilentAuthService extends Service {
     @Override
     public void onDestroy() {
         instance = null;
+        try {
+            if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
+        } catch (Throwable ignored) {
+        }
         handler.removeCallbacksAndMessages(null);
         if (webView != null) {
             if (attached && windowManager != null) {

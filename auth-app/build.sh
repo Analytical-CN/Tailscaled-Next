@@ -33,6 +33,8 @@ if [ ! -f "$KS" ]; then
     -dname "CN=Android Debug,O=Android,C=US" >/dev/null 2>&1
 fi
 
+# AGPL-3.0 license text is distributed inside the APK assets as well.
+cp "$ROOT/LICENSE" "$BASE/assets/LICENSE"
 "$BT/aapt2" compile --dir "$BASE/res" -o "$OUT/res.zip"
 "$BT/aapt2" link -o "$OUT/base.apk" -I "$ANDROID_JAR" \
   --manifest "$BASE/AndroidManifest.xml" \

@@ -212,7 +212,7 @@ function renderStatusPage() {
   $("f-engine").textContent = status?.engine?.current || "—";
 
   $("version").textContent = status?.moduleVersion || "beta1001";
-  $("about-version").textContent = status?.moduleVersion || "beta1001";
+  $("about-ver").textContent = `${status?.moduleVersion || "beta1001"} · by Analytical_CN`;
 }
 
 function renderEnginePage() {
@@ -535,6 +535,21 @@ function bindEvents() {
   $("auto-auth").addEventListener("click", () => void handleAction("toggle-auto"));
   $("load-diag").addEventListener("click", () => void loadOutput("diagnostics"));
   $("load-logs").addEventListener("click", () => void loadOutput("logs"));
+  $("about-card")?.addEventListener("click", (event) => {
+    const item = event.target.closest("button.about-item[data-url]");
+    if (!item) return;
+    const url = item.dataset.url || "";
+    if (!url.startsWith("https://github.com/Analytical-CN/Tailscaled-Next")) return;
+    let opened = null;
+    try { opened = window.open(url, "_blank", "noopener"); } catch (_) {}
+    if (!opened) {
+      if (navigator.clipboard?.writeText) {
+        navigator.clipboard.writeText(url).then(() => setNotice("链接已复制：" + url)).catch(() => setNotice(url));
+      } else {
+        setNotice(url);
+      }
+    }
+  });
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") {
       if (!busy) void loadStatus(false, true);

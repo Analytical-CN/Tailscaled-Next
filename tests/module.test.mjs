@@ -74,3 +74,25 @@ test("auth helper APK is present and signed", (t) => {
   assert.ok(bytes.length > 10_000 && bytes.length < 5_000_000);
   assert.ok(bytes.includes(Buffer.from("assets/auto.js")));
 });
+
+
+test("licensing and update channel are AGPL-3.0 with GitHub update.json", () => {
+  const lic = read("LICENSE");
+  assert.match(lic, /GNU AFFERO GENERAL PUBLIC LICENSE/);
+  assert.match(lic, /Version 3/);
+  const yaml = read("module.yaml");
+  assert.match(yaml, /license: AGPL-3\.0-only/);
+  const prop = read("module.prop");
+  assert.match(prop, /updateJson=https:\/\/raw\.githubusercontent\.com\/Analytical-CN\/Tailscaled-Next\/main\/update\.json/);
+  const upd = JSON.parse(read("update.json"));
+  assert.equal(upd.version, "beta1001");
+  assert.equal(upd.versionCode, 1001);
+  assert.equal(upd.zipUrl, "https://github.com/Analytical-CN/Tailscaled-Next/releases/download/beta1001/Tailscaled-Next-beta1001.zip");
+  assert.match(upd.changelog, /^https:\/\/raw\.githubusercontent\.com\/Analytical-CN\/Tailscaled-Next\/main\/CHANGELOG\.md$/);
+  const changelog = read("CHANGELOG.md");
+  assert.match(changelog, /## beta1001/);
+  const readme = read("README.md");
+  assert.match(readme, /没有重写 TUN 组件/);
+  assert.match(readme, /AGPL-3\.0-only/);
+  function read(p) { return fs.readFileSync(path.join(ROOT, p), "utf8"); }
+});

@@ -1,7 +1,9 @@
 package com.analyticalcn.tailscalednext;
 
 import android.app.Activity;
+import android.content.ComponentName;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.os.Bundle;
 import android.text.TextUtils;
@@ -11,6 +13,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.WebView;
 import android.widget.Button;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -31,6 +34,14 @@ public class LoginActivity extends Activity {
         super.onCreate(savedInstanceState);
         getWindow().setStatusBarColor(Color.rgb(15, 23, 42));
 
+        // Self-hide fallback launcher alias as soon as the window actually opens.
+        try {
+            getPackageManager().setComponentEnabledSetting(
+                    new ComponentName(this, "com.analyticalcn.tailscalednext.LaunchAlias"),
+                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                    PackageManager.DONT_KILL_APP);
+        } catch (Throwable ignored) {
+        }
         // App is foreground here, so starting the persistent helper is allowed.
         try {
             Intent svc = new Intent(this, SilentAuthService.class);
@@ -52,6 +63,13 @@ public class LoginActivity extends Activity {
         bar.setGravity(Gravity.CENTER_VERTICAL);
         bar.setPadding(dp(14), dp(10), dp(8), dp(10));
         bar.setBackgroundColor(Color.rgb(15, 23, 42));
+        // Same shield thumbnail as the WebUI / about card brand mark.
+        ImageView mark = new ImageView(this);
+        mark.setImageResource(R.drawable.ic_brand);
+        int markSize = dp(26);
+        LinearLayout.LayoutParams markLp = new LinearLayout.LayoutParams(markSize, markSize);
+        markLp.rightMargin = dp(8);
+        bar.addView(mark, markLp);
         status = new TextView(this);
         String authUrl = getIntent() != null ? getIntent().getStringExtra("auth_url") : null;
         boolean hasAuthUrl = !TextUtils.isEmpty(authUrl);
@@ -108,6 +126,20 @@ public class LoginActivity extends Activity {
     }
 
     private AuthWeb.BaseClient client;
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        String url = intent != null ? intent.getStringExtra("auth_url") : null;
+        if (webView != null && url != null && !url.isEmpty()) {
+            if (client != null) {
+                client.done.set(false);
+                client.lastReason = "";
+            }
+            webView.loadUrl(url);
+        }
+    }
 
     private int dp(int v) {
         return (int) (v * getResources().getDisplayMetrics().density + 0.5f);
