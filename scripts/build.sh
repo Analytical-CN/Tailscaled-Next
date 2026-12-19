@@ -47,7 +47,7 @@ chmod 0755 "$MOD"/bin/* "$MOD"/customize.sh "$MOD"/service.sh "$MOD"/action.sh "
 chmod 0644 "$MOD/module.prop" "$MOD/engine-version" "$MOD"/webroot/index.html "$MOD"/webroot/assets/*
 
 echo "== [4/5] Manifest + ZIP"
-( cd "$MOD" && find . -type f ! -name manifest.sha256 | sed 's|^\./||' | sort | xargs sha256sum > manifest.sha256 )
+( cd "$MOD" && find . -type f ! -name manifest.sha256 ! -path './META-INF/*' | sed 's|^\./||' | sort | xargs sha256sum > manifest.sha256 )
 rm -f "$ZIP"
 ( cd "$MOD" && zip -qr9 "$ZIP" . -x manifest.sha256 )
 # include manifest in the zip as well

@@ -2,6 +2,14 @@
 
 本文件记录 Tailscaled Next 的版本变更与升级注意事项。安装与使用说明见 [README](README.md)，适用范围与验证记录见 [docs/scope.md](docs/scope.md) 与 [docs/verification-beta1001.md](docs/verification-beta1001.md)。
 
+## beta1003 — 2026-12-20
+
+安装包修复版（versionCode `1003`），功能内容与 beta1002 相同，修正刷入时的完整性校验：
+
+- 构建脚本生成 `manifest.sha256` 时排除 `META-INF/`（安装器脚本与 update-binary 不参与模块负载校验），并重新生成整份清单与安装包；不能只改压缩包里的文件，因为 `customize.sh` 自身也在清单内，必须整体重建。
+- `customize.sh` 在 `sha256sum -c` 前过滤掉清单中的 `META-INF/` 行，先生成临时校验清单 `$MODPATH/.manifest.check` 再校验，校验后删除；同时兼容仍含 `META-INF/` 行的旧清单。
+- 补充回归断言：清单不含 `META-INF/`、安装脚本的过滤校验逻辑、构建脚本的排除规则。
+
 ## beta1002 — 2026-12-20
 
 基于 beta1001 的功能更新（versionCode `1002`，模块 ID `tailscaled-next`，AGPL-3.0-only）。

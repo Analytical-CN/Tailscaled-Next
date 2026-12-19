@@ -1,7 +1,7 @@
 id=tailscaled-next
 name=Tailscaled Next
-version=beta1002
-versionCode=1002
+version=beta1003
+versionCode=1003
 author=Analytical_CN
 description=Rust 核心的 Tailscale 模块：无 VPN 图标、快速启动、登录过期自动静默恢复、中文 WebUI、手动更新引擎与局域网优先模式。
 updateJson=https://raw.githubusercontent.com/Analytical-CN/Tailscaled-Next/main/update.json

@@ -8,14 +8,14 @@ import { fileURLToPath } from "node:url";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const MOD = path.join(ROOT, "build/module");
 
-test("module metadata matches Tailscaled Next beta1002 contract", () => {
+test("module metadata matches Tailscaled Next beta1003 contract", () => {
   const prop = fs.readFileSync(path.join(ROOT, "module.prop"), "utf8");
   const map = Object.fromEntries(
     prop.split("\n").filter((l) => l.includes("=")).map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]),
   );
   assert.equal(map.id, "tailscaled-next");
   assert.equal(map.name, "Tailscaled Next");
-  assert.equal(map.version, "beta1002");
+  assert.equal(map.version, "beta1003");
   assert.equal(map.author, "Analytical_CN");
   assert.match(map.description, /Rust/);
   assert.ok(Number(map.versionCode) > 0);
@@ -57,11 +57,22 @@ test("built manifest verifies every payload file", (t) => {
     const actual = crypto.createHash("sha256").update(fs.readFileSync(path.join(MOD, rel))).digest("hex");
     assert.equal(actual, hash, `hash mismatch for ${rel}`);
   }
-  for (const required of ["bin/nextd", "bin/tailscaled", "webroot/index.html", "manifest.sha256"]) {
+  for (const required of ["bin/nextd", "bin/tailscaled", "webroot/index.html", "customize.sh", "manifest.sha256"]) {
     // manifest itself is not listed by design
     if (required === "manifest.sha256") continue;
     assert.ok(listed.has(required), `not in manifest: ${required}`);
   }
+  assert.ok(!lines.some((l) => l.includes("META-INF/")), "manifest must not list META-INF files");
+});
+
+test("installer verifies a META-INF-filtered copy of the manifest", () => {
+  const customize = read("customize.sh");
+  const build = read("scripts/build.sh");
+  assert.match(customize, /grep -v 'META-INF\/' "\$MODPATH\/manifest\.sha256"/);
+  assert.match(customize, /CHECK="\$MODPATH\/\.manifest\.check"/);
+  assert.match(customize, /sha256sum -c "\$CHECK"/);
+  assert.match(build, /! -path '\.\/META-INF\/\*'/);
+  function read(p) { return fs.readFileSync(path.join(ROOT, p), "utf8"); }
 });
 
 test("auth helper APK is present and signed", (t) => {
@@ -85,11 +96,12 @@ test("licensing and update channel are AGPL-3.0 with GitHub update.json", () => 
   const prop = read("module.prop");
   assert.match(prop, /updateJson=https:\/\/raw\.githubusercontent\.com\/Analytical-CN\/Tailscaled-Next\/main\/update\.json/);
   const upd = JSON.parse(read("update.json"));
-  assert.equal(upd.version, "beta1002");
-  assert.equal(upd.versionCode, 1002);
-  assert.equal(upd.zipUrl, "https://github.com/Analytical-CN/Tailscaled-Next/releases/download/beta1002/Tailscaled-Next-beta1002.zip");
+  assert.equal(upd.version, "beta1003");
+  assert.equal(upd.versionCode, 1003);
+  assert.equal(upd.zipUrl, "https://github.com/Analytical-CN/Tailscaled-Next/releases/download/beta1003/Tailscaled-Next-beta1003.zip");
   assert.match(upd.changelog, /^https:\/\/raw\.githubusercontent\.com\/Analytical-CN\/Tailscaled-Next\/main\/CHANGELOG\.md$/);
   const changelog = read("CHANGELOG.md");
+  assert.match(changelog, /## beta1003/);
   assert.match(changelog, /## beta1002/);
   assert.match(changelog, /## beta1001/);
   const readme = read("README.md");

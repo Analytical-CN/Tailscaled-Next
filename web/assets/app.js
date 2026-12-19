@@ -222,8 +222,8 @@ function renderStatusPage() {
   $("f-lan").textContent = lanLabel(status?.lanMode);
   $("f-engine").textContent = status?.engine?.current || "—";
 
-  $("version").textContent = status?.moduleVersion || "beta1002";
-  $("about-ver").textContent = `${status?.moduleVersion || "beta1002"} · by Analytical_CN`;
+  $("version").textContent = status?.moduleVersion || "beta1003";
+  $("about-ver").textContent = `${status?.moduleVersion || "beta1003"} · by Analytical_CN`;
 }
 
 function renderEnginePage() {

@@ -8,13 +8,19 @@ if [ "$BOOTMODE" != true ]; then
 fi
 case "$ARCH" in
   arm64) ;;
-  *) abort "Tailscaled Next beta1002 supports arm64-v8a only" ;;
+  *) abort "Tailscaled Next beta1003 supports arm64-v8a only" ;;
 esac
 
-ui_print "- Installing Tailscaled Next beta1002 for arm64"
+ui_print "- Installing Tailscaled Next beta1003 for arm64"
 unzip -oq "$ZIPFILE" -x 'META-INF/*' -d "$MODPATH" || abort "Module extraction failed"
 [ -f "$MODPATH/manifest.sha256" ] || abort "Missing payload manifest"
-( cd "$MODPATH" && sha256sum -c manifest.sha256 >/dev/null 2>&1 ) || abort "Payload integrity verification failed"
+CHECK="$MODPATH/.manifest.check"
+grep -v 'META-INF/' "$MODPATH/manifest.sha256" > "$CHECK" 2>/dev/null || true
+if [ ! -s "$CHECK" ] || ! ( cd "$MODPATH" && sha256sum -c "$CHECK" >/dev/null 2>&1 ); then
+  rm -f "$CHECK"
+  abort "Payload integrity verification failed"
+fi
+rm -f "$CHECK"
 
 chmod 0755 "$MODPATH/bin/nextd" "$MODPATH/bin/tailscale" "$MODPATH/bin/tailscaled" 2>/dev/null
 chmod 0755 "$MODPATH/control.sh" "$MODPATH/service.sh" "$MODPATH/action.sh" "$MODPATH/uninstall.sh" 2>/dev/null
