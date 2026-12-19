@@ -198,13 +198,16 @@ function renderStatusPage() {
   } else {
     authLine.textContent = "登录过期时自动使用登录助手中保存的账户会话静默重连（支持 Microsoft / Google / GitHub）。首次使用请打开“Tailscaled Next 登录助手”应用完成一次登录（之后保持后台就绪即可）。";
   }
+  const auto = $("auto-auth");
+  const on = status?.auth?.enabled !== false;
+  auto.setAttribute("aria-checked", String(on));
+  auto.disabled = busy || !status;
+  auto.setAttribute("aria-label", on ? "关闭自动恢复登录" : "开启自动恢复登录");
   const authActions = $("auth-actions");
   clearChildren(authActions);
   if (auth.helperInstalled) {
     authActions.appendChild(makeButton("打开登录助手", "auth-open", "primary"));
-    if (auth.state === "failed" || auth.state === "cooldown") {
-      authActions.appendChild(makeButton("立即重试自动恢复", "auth-retry"));
-    }
+    authActions.appendChild(makeButton("立即重试自动恢复", "auth-retry"));
     authActions.appendChild(makeButton("在浏览器打开登录页", "open-auth-url"));
   } else {
     authActions.appendChild(makeButton("在浏览器打开登录页", "open-auth-url"));
@@ -269,17 +272,6 @@ function renderSettingsPage() {
   const lanApply = $("lan-apply");
   lanApply.disabled = busy || !status || status.mode === "userspace" || lanDraft === lan;
   lanApply.textContent = busy ? busyLabel || "处理中…" : lanDraft === lan ? "当前已应用" : `应用：${lanLabel(lanDraft)}`;
-
-  const auto = $("auto-auth");
-  const on = status?.auth?.enabled !== false;
-  auto.setAttribute("aria-checked", String(on));
-  auto.disabled = busy || !status;
-  auto.setAttribute("aria-label", on ? "关闭自动恢复登录" : "开启自动恢复登录");
-
-  const settingsAuth = $("settings-auth-actions");
-  clearChildren(settingsAuth);
-  settingsAuth.appendChild(makeButton("打开登录助手", "auth-open"));
-  settingsAuth.appendChild(makeButton("立即重试自动恢复", "auth-retry"));
 
   // USB debugging master switch + three-state silent mode
   const adbd = status?.adbd || {};

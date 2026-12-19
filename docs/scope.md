@@ -79,3 +79,5 @@
 - `privileged` 机制：adbd 移到内部端口（5355，冲突时 5356），对外 `adbdPort` 由 `nextd _adb-proxy` 监听；代理只对 Tailscale 来源解析 ADB 握手，在 `AUTH(RSAPUBLICKEY)` 校验公钥（524 字节 Android 公钥 base64）并追加 `/data/misc/adb/adb_keys` 后关闭该连接，标准 adb 自动重连并签名通过；USB/LAN 保持透传与系统弹窗。不使用 UI 自动化/模拟点击/无线配对/读取其他应用密钥；公钥只在 Tailscale 连接实际提交时写入，去重、不记录完整公钥到状态/日志。
 - 依赖与边界：`privileged` 自动启用 `维持 ADB 调试`，该模式下不允许直接关闭维持；`TUN_NAME` 必须为 `tailscale0`（`ts-input` 规则）；不保证 `MODE=userspace` 下入站尾网 ADB；`all` 若守护被 `kill -9` 不会自动恢复认证属性。
 - 实测（Y700 TB322FC / Android 16 / SukiSU，2026-12-20）：三态切换状态字段一致；`privileged` 新密钥免弹窗自动授权（首次 `adb connect` 可能先报一次认证失败，随后自动重连成功）；`all` 新密钥直连成功；`off`/总开关关闭恢复 `ro.adb.secure=1`/5354/无代理；总开关关闭时 en=0、adbd 与端口清空。详见 verification §15。
+
+- WebUI（2026-12-20）：设置页的自动恢复登录开关已合并进状态页自动恢复登录卡（状态胶囊 + 总开关 + 操作）；其余页面归属未变（服务控制、详细诊断与日志仍在设置页）。

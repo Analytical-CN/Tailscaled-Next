@@ -350,3 +350,11 @@
 回滚：git revert 本轮 commit 后重新 build/deploy；或恢复备份 r4 并重启 daemon（旧版 nextd b632b26e）
 副作用：默认新增一次 settings get（status +11 ms）；`all` 会全局关闭 adbd 认证；切换模式/端口重启 adbd 导致现有 ADB 短暂断开
 ```
+
+
+## 16. WebUI：回滚搬动 + 自动恢复登录合并（2026-12-20 凌晨）
+
+- 回滚：revert `1b43805`（将自动恢复登录/服务控制/诊断日志搬入引擎页的提交），恢复原页面归属；服务控制、详细诊断与日志仍在设置页，未删。
+- 合并：`web/index.html` 删除设置页的自动恢复登录开关卡，将 `auto-auth` 总开关并入状态页自动恢复登录卡标题行（`auth-badge` 胶囊 + 开关）；`web/assets/app.js` 在 `renderStatusPage` 内渲染开关、合并操作区 `auth-actions`（打开登录助手 / 立即重试自动恢复 / 在浏览器打开登录页），移除 `renderSettingsPage` 的开关与 `settings-auth-actions` 渲染；`web/assets/style.css` 增加 `.card-title .pill { margin-left: auto; }`。
+- 测试：Node 34/34（新增 `auto-login switch is merged into the status page card`，断言 4 个 id 只在状态页、设置页不含 `auto-auth`、无 `settings-auth-actions`、CSS 规则与立即重试按钮存在，设置页仍保留服务控制与诊断日志）；`node --check` 通过。
+- 限制：未真机截图/点击；部署后以设备 webroot 文件 md5 与 manifest 校验确认。

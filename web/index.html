@@ -56,8 +56,10 @@
           <div class="card-title">
             <h2>自动恢复登录</h2>
             <span id="auth-badge" class="pill">—</span>
+            <button id="auto-auth" class="switch" type="button" role="switch" aria-checked="true" aria-label="自动恢复登录"><span></span></button>
           </div>
           <p id="auth-line" class="muted">用于登录过期时使用已保存的账户会话静默重连</p>
+          <p class="muted small">登录过期时自动使用登录助手中保存的账户会话重连（支持 Microsoft / Google / GitHub）；首次使用请先打开一次登录助手完成登录。关闭开关后不再自动恢复。</p>
           <div id="auth-actions" class="actions compact"></div>
         </div>
 
@@ -115,15 +117,6 @@
           <div class="actions">
             <button id="lan-apply" class="btn primary" type="button">应用局域网模式</button>
           </div>
-        </div>
-
-        <div class="card">
-          <div class="card-title">
-            <h2>自动恢复登录</h2>
-            <button id="auto-auth" class="switch" type="button" role="switch" aria-checked="true" aria-label="自动恢复登录"><span></span></button>
-          </div>
-          <p class="muted small">登录过期时自动使用登录助手中保存的账户会话重连（支持 Microsoft / Google / GitHub）；首次使用请先打开一次登录助手完成登录。</p>
-          <div id="settings-auth-actions" class="actions compact"></div>
         </div>
 
         <div class="card" id="adb-debug-card">

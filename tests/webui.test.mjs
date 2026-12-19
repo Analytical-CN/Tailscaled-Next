@@ -193,3 +193,24 @@ test("settings page has USB debugging master switch and three-state silent selec
   assert.match(appJs, /ro\.adb\.secure=0/);
   assert.match(css, /\.adb-silent-block/);
 });
+
+test("auto-login switch is merged into the status page card", () => {
+  const page = (id) => {
+    const m = indexHtml.match(new RegExp(`<section id="page-${id}"[\\s\\S]*?<\\/section>`));
+    assert.ok(m, `missing page-${id}`);
+    return m[0];
+  };
+  const statusPage = page("status");
+  const settingsPage = page("settings");
+  for (const id of ["auth-badge", "auto-auth", "auth-line", "auth-actions"]) {
+    assert.ok(statusPage.includes(`id="${id}"`), `status page should contain #${id}`);
+    assert.ok(!settingsPage.includes(`id="${id}"`), `settings page should not contain #${id}`);
+  }
+  assert.doesNotMatch(indexHtml, /settings-auth-actions/);
+  assert.doesNotMatch(appJs, /settings-auth-actions/);
+  assert.match(appJs, /authActions\.appendChild\(makeButton\("立即重试自动恢复", "auth-retry"\)\)/);
+  assert.match(appJs, /auto\.setAttribute\("aria-checked"/);
+  assert.match(css, /\.card-title \.pill \{ margin-left: auto; \}/);
+  assert.match(settingsPage, /服务控制/);
+  assert.match(settingsPage, /详细诊断与日志/);
+});
