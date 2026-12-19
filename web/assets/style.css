@@ -154,7 +154,6 @@ button { font: inherit; color: inherit; }
 .card h2 { margin: 0 0 10px; font-size: var(--fs-title); font-weight: 650; letter-spacing: 0.1px; }
 .card-title { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
 .card-title h2 { margin: 0; }
-.card-title .pill { margin-left: auto; }
 .muted { color: var(--muted); }
 .small { font-size: var(--fs-small); line-height: 1.5; }
 .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }

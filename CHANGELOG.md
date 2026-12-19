@@ -82,16 +82,11 @@
 - 测试：Rust 29/29（新增 `proxy_backend_port`、公钥格式/Tailscale 网段判定、配置解析断言），Node 33/33（新增三段式 helper、UI 卡片、代理边界断言）。测试中发现并修复：`config::load()` 漏接 `adbSilent`（导致设置后回退 off）；总开关关闭处理器等待/报错导致清理 timer 未立即触发（改为非阻塞停止并由策略 tick 先停代理）。详细记录见 `docs/verification-beta1001.md` §15。
 - 限制：`privileged` 仅支持 IPv4 Tailscale 来源；`MODE=userspace` 入站尾网 ADB 本来不可达；`all` 下若守护被 `kill -9` 不会自动恢复 `ro.adb.secure`；首次 `adb connect` 在 `privileged` 下可能先显示一次 `failed to authenticate` 后自动重连成功；`status` 因实时查询 `adb_enabled` 略增耗时（~11 ms → ~22 ms）。
 
-### WebUI 页面归属调整（2026-12-20 凌晨）
-
-- 页签重排：「自动恢复登录」（状态/开关/操作）、「服务控制」、「详细诊断与日志」从设置页（以及状态页的自动恢复登录卡）统一迁入「引擎」页，合并成一张自动恢复登录卡（状态胶囊 + 开关 + 操作按钮）。状态页保留结论卡与连接信息；设置页保留局域网模式、USB 调试、维持 ADB 调试与关于卡。
-- 渲染层新增 `renderEngineOps()`，去掉重复的 `settings-auth-actions` 容器；卡片 id 与事件绑定不变，仅 HTML 归属与渲染函数调用位置变化。测试 Node 34/34（新增引擎页归属断言）。
-
 ### 打包与发行
 
 - 模块元数据：`updateJson` 指向本仓库 `update.json`；新增 `update.json` 更新通道。
 - 许可切换为 **AGPL-3.0-only**（`LICENSE`、`module.yaml`、关于卡、APK `assets/LICENSE`），第三方组件许可保留在 `NOTICE` / `Tailscale-LICENSE.txt`。
-- 新增构建/部署/回滚脚本与测试：Rust 29 条、Node 34 条。
+- 新增构建/部署/回滚脚本与测试：Rust 29 条、Node 33 条。
 - 登录助手 APK 随模块包分发，安装脚本与守护自动完成授权与豁免配置。
 
 ### 已知限制

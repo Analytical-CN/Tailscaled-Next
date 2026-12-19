@@ -193,31 +193,3 @@ test("settings page has USB debugging master switch and three-state silent selec
   assert.match(appJs, /ro\.adb\.secure=0/);
   assert.match(css, /\.adb-silent-block/);
 });
-
-test("engine page owns auto-login, service control and diagnostics cards", () => {
-  const page = (id) => {
-    const m = indexHtml.match(new RegExp(`<section id="page-${id}"[\\s\\S]*?<\\/section>`));
-    assert.ok(m, `missing page-${id}`);
-    return m[0];
-  };
-  const statusPage = page("status");
-  const enginePage = page("engine");
-  const settingsPage = page("settings");
-  for (const id of ["auto-auth", "auth-badge", "auth-line", "auth-actions", "service-actions", "load-diag", "load-logs", "diag-output"]) {
-    assert.ok(enginePage.includes(`id="${id}"`), `engine page should contain #${id}`);
-    assert.ok(!statusPage.includes(`id="${id}"`), `status page should not contain #${id}`);
-    assert.ok(!settingsPage.includes(`id="${id}"`), `settings page should not contain #${id}`);
-  }
-  assert.match(enginePage, /<h2>自动恢复登录<\/h2>/);
-  assert.match(enginePage, /<h2>服务控制<\/h2>/);
-  assert.match(enginePage, /<h2>详细诊断与日志<\/h2>/);
-  assert.doesNotMatch(indexHtml, /settings-auth-actions/);
-  assert.doesNotMatch(appJs, /settings-auth-actions/);
-  assert.match(appJs, /function renderEngineOps\(\)/);
-  assert.match(appJs, /renderEngineOps\(\);/);
-  // status page keeps connection overview only; settings keeps preferences
-  assert.match(statusPage, /连接信息/);
-  assert.match(settingsPage, /局域网访问模式/);
-  assert.match(settingsPage, /id="adb-debug-card"/);
-  assert.match(settingsPage, /id="adbd-card"/);
-});

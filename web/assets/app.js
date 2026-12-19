@@ -180,6 +180,36 @@ function renderStatusPage() {
     ipCard.hidden = true;
   }
 
+  // Auto login card
+  const auth = status?.auth || {};
+  const summary = authSummary(status);
+  const badge = $("auth-badge");
+  badge.textContent = summary.text;
+  badge.className = `pill ${summary.tone}`;
+  const authLine = $("auth-line");
+  if (!auth.helperInstalled) {
+    authLine.textContent = "未检测到登录助手 APK。请重新安装模块以启用登录过期自动恢复。";
+  } else if (auth.state === "attempting") {
+    authLine.textContent = "正在后台使用登录助手中保存的账户会话重新连接 Tailscale…";
+  } else if (auth.state === "failed" && auth.lastError) {
+    authLine.textContent = `自动恢复未成功：${auth.lastError}`;
+  } else if (auth.lastSuccessAt) {
+    authLine.textContent = `上次自动恢复成功：${formatTime(auth.lastSuccessAt)}。登录过期时会自动静默重连。`;
+  } else {
+    authLine.textContent = "登录过期时自动使用登录助手中保存的账户会话静默重连（支持 Microsoft / Google / GitHub）。首次使用请打开“Tailscaled Next 登录助手”应用完成一次登录（之后保持后台就绪即可）。";
+  }
+  const authActions = $("auth-actions");
+  clearChildren(authActions);
+  if (auth.helperInstalled) {
+    authActions.appendChild(makeButton("打开登录助手", "auth-open", "primary"));
+    if (auth.state === "failed" || auth.state === "cooldown") {
+      authActions.appendChild(makeButton("立即重试自动恢复", "auth-retry"));
+    }
+    authActions.appendChild(makeButton("在浏览器打开登录页", "open-auth-url"));
+  } else {
+    authActions.appendChild(makeButton("在浏览器打开登录页", "open-auth-url"));
+  }
+
   // Facts
   $("f-hostname").textContent = status?.hostname || "—";
   $("f-tailnet").textContent = status?.tailnet || "—";
@@ -240,6 +270,17 @@ function renderSettingsPage() {
   lanApply.disabled = busy || !status || status.mode === "userspace" || lanDraft === lan;
   lanApply.textContent = busy ? busyLabel || "处理中…" : lanDraft === lan ? "当前已应用" : `应用：${lanLabel(lanDraft)}`;
 
+  const auto = $("auto-auth");
+  const on = status?.auth?.enabled !== false;
+  auto.setAttribute("aria-checked", String(on));
+  auto.disabled = busy || !status;
+  auto.setAttribute("aria-label", on ? "关闭自动恢复登录" : "开启自动恢复登录");
+
+  const settingsAuth = $("settings-auth-actions");
+  clearChildren(settingsAuth);
+  settingsAuth.appendChild(makeButton("打开登录助手", "auth-open"));
+  settingsAuth.appendChild(makeButton("立即重试自动恢复", "auth-retry"));
+
   // USB debugging master switch + three-state silent mode
   const adbd = status?.adbd || {};
   const usbOn = adbd.usbDebugging === true;
@@ -298,45 +339,6 @@ function renderSettingsPage() {
     adbdHint.textContent = `已开启，正在等待 adbd 在端口 ${adbd.port} 就绪…`;
   }
 
-}
-
-function renderEngineOps() {
-  // 自动恢复登录：状态、总开关与操作，统一放在引擎页
-  const auth = status?.auth || {};
-  const summary = authSummary(status);
-  const badge = $("auth-badge");
-  badge.textContent = summary.text;
-  badge.className = `pill ${summary.tone}`;
-  const authLine = $("auth-line");
-  if (!auth.helperInstalled) {
-    authLine.textContent = "未检测到登录助手 APK。请重新安装模块以启用登录过期自动恢复。";
-  } else if (auth.state === "attempting") {
-    authLine.textContent = "正在后台使用登录助手中保存的账户会话重新连接 Tailscale…";
-  } else if (auth.state === "failed" && auth.lastError) {
-    authLine.textContent = `自动恢复未成功：${auth.lastError}`;
-  } else if (auth.lastSuccessAt) {
-    authLine.textContent = `上次自动恢复成功：${formatTime(auth.lastSuccessAt)}。登录过期时会自动静默重连。`;
-  } else {
-    authLine.textContent = "登录过期时自动使用登录助手中保存的账户会话静默重连（支持 Microsoft / Google / GitHub）。首次使用请打开“Tailscaled Next 登录助手”应用完成一次登录（之后保持后台就绪即可）。";
-  }
-  const auto = $("auto-auth");
-  const on = status?.auth?.enabled !== false;
-  auto.setAttribute("aria-checked", String(on));
-  auto.disabled = busy || !status;
-  auto.setAttribute("aria-label", on ? "关闭自动恢复登录" : "开启自动恢复登录");
-  const authActions = $("auth-actions");
-  clearChildren(authActions);
-  if (auth.helperInstalled) {
-    authActions.appendChild(makeButton("打开登录助手", "auth-open", "primary"));
-    if (auth.state === "failed" || auth.state === "cooldown") {
-      authActions.appendChild(makeButton("立即重试自动恢复", "auth-retry"));
-    }
-    authActions.appendChild(makeButton("在浏览器打开登录页", "open-auth-url"));
-  } else {
-    authActions.appendChild(makeButton("在浏览器打开登录页", "open-auth-url"));
-  }
-
-  // 服务控制
   const service = $("service-actions");
   clearChildren(service);
   if (!status) return;
@@ -352,7 +354,6 @@ function renderEngineOps() {
 function renderAll() {
   renderStatusPage();
   renderEnginePage();
-  renderEngineOps();
   renderSettingsPage();
   const refresh = $("refresh");
   refresh.disabled = busy;
