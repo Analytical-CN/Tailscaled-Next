@@ -100,3 +100,8 @@
 3. **许可 / 发行**：`LICENSE` 换为 AGPL-3.0 全文；`module.yaml` `AGPL-3.0-only`；APK `assets/LICENSE` 随包；`module.prop` 新增 `updateJson=https://raw.githubusercontent.com/Analytical-CN/Tailscaled-Next/main/update.json`；新增 `update.json`（beta1001 zip 指向 GitHub Release）；README / CHANGELOG / GitHub About 分别按「门面使用文档 / 版本变更轨迹 / 一句话定位与 topic」撰写。GitHub 已建仓库 `Analytical-CN/Tailscaled-Next`（About：Rust 核心、无 VPN 图标的 root Tailscale 模块…；topics：android, kernelsu, module, root, rust, tailscale, vpn-free, webui），推送 `main` 与 tag `beta1001`；Release `beta1001` 已发布并上传 `Tailscaled-Next-beta1001.zip`（19,244,066 B，md5 f56186a1…）；`raw.githubusercontent.com/.../update.json` 返回 200；release 下载链接 HTTP 200 / 1024 content-length 19244066。
 4. 测试：Rust 13/13；Node 20/20（新增隐藏清单、豁免、品牌、许可/更新通道、关于卡图标一致性断言）。模块 manifest 26 文件校验通过；APK 已 `pm install -r`。
 5. TUN 说明：本模块**没有重写 TUN**；数据面复用 Tailscale 官方引擎（含 WayneShao 兼容补丁 1.106.5-kst2），自研的是 Rust 控制面、WebUI 与登录助手；已在 README/关于卡/CHANGELOG 明示。
+
+
+## 9. 许可标注更正
+
+- 经 GitHub API 核对，hev-socks5-tunnel（heiher/hev-socks5-tunnel）实际为 **MIT** 许可；上游 NOTICE 将其误标为 BSD-3-Clause，本仓库此前沿用该错误。已更正 WebUI 关于卡、NOTICE、README、`docs/scope.md` 与对应测试断言；Tailscale 引擎仍为 BSD-3-Clause。

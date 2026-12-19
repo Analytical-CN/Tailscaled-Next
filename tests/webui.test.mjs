@@ -113,7 +113,7 @@ test("brand header shows version, author and Rust badge; about card reuses the t
   assert.match(indexHtml, /class="about-logo"/);
   assert.match(indexHtml, /AGPL-3\.0/);
   assert.match(indexHtml, /github\.com\/Analytical-CN\/Tailscaled-Next/);
-  assert.doesNotMatch(indexHtml, /hev-socks5-tunnel<\/b><span>[^<]*MIT/);
+  assert.match(indexHtml, /hev-socks5-tunnel<\/b><span>[^<]*MIT/);
   const topbarSvg = indexHtml.match(/class="brand-mark"[\s\S]*?<svg([\s\S]*?)<\/svg>/)?.[1] || "";
   const aboutSvg = indexHtml.match(/class="about-logo"[\s\S]*?<svg([\s\S]*?)<\/svg>/)?.[1] || "";
   assert.ok(topbarSvg.length > 50 && aboutSvg.length > 50);

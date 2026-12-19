@@ -17,7 +17,7 @@
 | WebUI | **本仓库自研静态中文页面** | 无框架、无外链，约 47 KB，暗/亮主题 |
 | 登录助手（可选） | **本仓库 Java 自研 APK** | WebView 保存登录会话，隐藏桌面入口，常驻低优先级前台服务，收到广播后静默完成 auth URL |
 | 数据面 / TUN / WireGuard | **Tailscale 官方引擎 + WayneShao/KernelSU-Tailscaled 的 Android 兼容补丁（1.106.5-kst2）** | **没有重写 TUN 组件**；复用上游 `tailscaled` 二进制 |
-| 用户空间 helper | hev-socks5-tunnel（BSD-3-Clause） | 仅随包带的兼容组件；当前 native 模式不使用 |
+| 用户空间 helper | hev-socks5-tunnel（MIT） | 仅随包带的兼容组件；当前 native 模式不使用 |
 
 上游来源与许可见 [NOTICE](NOTICE)、[Tailscale-LICENSE.txt](Tailscale-LICENSE.txt)。
 
@@ -115,7 +115,7 @@ bash scripts/rollback.sh       # 回滚到 kernelsu-tailscaled
 - [Tailscale](https://github.com/tailscale/tailscale)：daemon / CLI / 协议（BSD-3-Clause）
 - [WayneShao/KernelSU-Tailscaled](https://github.com/WayneShao/KernelSU-Tailscaled)：Android 兼容引擎、配置字段与产品思路（BSD-3-Clause）
 - [ryukora/Magisk-Tailscaled](https://github.com/ryukora/Magisk-Tailscaled)、ANASFANANI 等原作者
-- hev-socks5-tunnel（BSD-3-Clause）
+- hev-socks5-tunnel（MIT）
 - KernelSU / SukiSU 管理器
 
 ## 许可

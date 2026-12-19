@@ -15,8 +15,8 @@ Third-party components bundled or invoked by this distribution:
    WayneShao/KernelSU-Tailscaled (BSD-3-Clause) and retains its upstream
    copyright notices.
 
-2. hev-socks5-tunnel is distributed under the BSD 3-Clause license by its
-   respective authors. It is bundled for the optional userspace SOCKS mode; the
+2. hev-socks5-tunnel is distributed under the MIT license by its
+   respective authors (https://github.com/heiher/hev-socks5-tunnel). It is bundled for the optional userspace SOCKS mode; the
    default native mode does not use it.
 
 3. KernelSU / SukiSU provides the module runtime and WebUI bridge. The WebUI

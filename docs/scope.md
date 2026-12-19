@@ -39,5 +39,5 @@
 
 - 登录助手默认隐藏（无 MAIN/LAUNCHER）；从 WebUI「打开登录助手」由 `nextd` 用 `am start --user current -n pkg/.LoginActivity -a com.analyticalcn.tailscalednext.OPEN` 拉起。若 ROM 拦截后台 Activity 启动，守护会执行 `pm enable pkg/.LaunchAlias` 临时显示桌面图标（打开后 LoginActivity 自禁用别名恢复隐藏）；仍不可用时属适用范围外并给出手动提示。
 - 已为登录助手配置 POST_NOTIFICATIONS + AppOps（START_FOREGROUND / RUN_IN_BACKGROUND / RUN_ANY_IN_BACKGROUND / SYSTEM_ALERT_WINDOW / WAKE_LOCK）+ deviceidle 白名单；静默认证期间持时限 120 s 的 PARTIAL_WAKE_LOCK。ZUI 对 root 冷启动组件的拦截不受这些豁免影响（实测）；仍需用户至少打开一次助手以启动常驻前台服务。
-- 许可：项目代码及本仓库分发的登录助手/WebUI 为 AGPL-3.0-only；Tailscale 引擎（含修改版）与 hev-socks5-tunnel 为 BSD-3-Clause，详见 NOTICE / Tailscale-LICENSE.txt。
+- 许可：项目代码及本仓库分发的登录助手/WebUI 为 AGPL-3.0-only；Tailscale 引擎（含修改版）为 BSD-3-Clause，hev-socks5-tunnel 为 MIT（上游 NOTICE 误写为 BSD-3-Clause，已按 hev 仓库 LICENSE 更正）；详见 NOTICE / Tailscale-LICENSE.txt。
 - 数据面/TUN 未重写：复用 Tailscale 引擎。
