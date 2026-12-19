@@ -5,7 +5,7 @@
 ![Core](https://img.shields.io/badge/core-Rust%20nextd-dea584.svg)
 
 **无 VPN 图标的 root Tailscale 模块。** Rust 控制面 + 中文 WebUI + 登录过期自动恢复。
-在 KernelSU / SukiSU 环境下直接以 root 运行 `tailscaled`（原生 TUN），不注册 `VpnService`，状态栏没有 VPN 图标；登录过期时自动使用登录助手里保存的会话静默重连。
+在 KernelSU / SukiSU 环境下直接以 root 运行 `tailscaled`（原生 TUN），不注册 `VpnService`，状态栏没有 VPN 图标；登录过期时自动使用登录助手里保存的会话静默重连；`MODE=userspace` 由自研 Rust 转发桥接管 TUN 与 SOCKS5。
 
 > 模块 ID：`tailscaled-next` · 版本：`beta1001` · 作者：[Analytical_CN](https://github.com/Analytical-CN) · 仅 arm64-v8a · [AGPL-3.0](LICENSE)
 
@@ -16,8 +16,8 @@
 | 控制面（生命周期、状态聚合、看门狗、自愈、引擎更新、日志脱敏） | **本仓库 Rust 自研 `nextd`** | 直接通过 unix socket 调 tailscaled 本地 API，不再用 shell 热路径 |
 | WebUI | **本仓库自研静态中文页面** | 无框架、无外链，约 47 KB，暗/亮主题 |
 | 登录助手（可选） | **本仓库 Java 自研 APK** | WebView 保存登录会话，隐藏桌面入口，常驻低优先级前台服务，收到广播后静默完成 auth URL |
-| 数据面 / TUN / WireGuard | **Tailscale 官方引擎 + WayneShao/KernelSU-Tailscaled 的 Android 兼容补丁（1.106.5-kst2）** | **没有重写 TUN 组件**；复用上游 `tailscaled` 二进制 |
-| 用户空间 helper | hev-socks5-tunnel（MIT） | 仅随包带的兼容组件；当前 native 模式不使用 |
+| 原生数据面 / TUN / WireGuard | **Tailscale 官方引擎 + WayneShao/KernelSU-Tailscaled 的 Android 兼容补丁（1.106.5-kst2）** | 原生模式复用上游 `tailscaled` 二进制的内建 TUN；原生数据面未重写 |
+| 用户空间转发桥（`MODE=userspace`） | **本仓库 Rust 自研 `tsnext-tun`**（smoltcp 0.12，0BSD） | 自建 TUN（默认 `tailscale0`，MTU 1280，本地地址 `100.100.100.1`），接管 `100.64.0.0/10`（table 52 / rule 5270 / metric 5），TCP 经 smoltcp 转本地 SOCKS5 `CONNECT`，UDP 走 `UDP ASSOCIATE`；随包不再包含 hev-socks5-tunnel |
 
 上游来源与许可见 [NOTICE](NOTICE)、[Tailscale-LICENSE.txt](Tailscale-LICENSE.txt)。
 
@@ -29,6 +29,7 @@
 - **登录过期自动静默恢复**：支持 **Microsoft / Google / GitHub**（Apple、Passkey 不参与自动点击）；按提供方顺序尝试，遇到密码/邮箱输入页自动切换下一个，不会代填凭据；失败退避重试，全部失败才提示手动登录。
 - **手动更新引擎**：检查官方最新版本 → 下载并 SHA-256/版本校验 → 原子切换 → 失败自动回滚；可一键恢复内置兼容引擎。
 - **局域网模式**：`自动` / `本地优先` / `Tailscale` 三选一（依赖兼容引擎的 `KST_LOCAL_LAN_TUN` / `KST_LAN_MODE`）。
+- **用户空间模式可用（Rust 转发桥）**：`MODE=userspace` 时 `tailscaled` 以 `--tun=userspace-networking --socks5-server` 运行，自研 `tsnext-tun` 建 TUN、把 `100.64.0.0/10` 路由（table 52，rule 5270，metric 5）接进来并在本地转成 SOCKS5 连接；桥退出自动删路由/网卡，崩溃由 `nextd` 看门狗 1–60 s 退避重启；配置改动可热切换模式（守护重载并重启运行时）。
 - **稳定与自愈**：SIGCHLD 事件驱动 + 10 s 健康巡查；tailscaled 崩溃 1–60 s 退避重启；web 面板自动拉起；Android 无 `/etc/resolv.conf` 时自动关闭 `accept-dns`，不再误报网络异常。
 - **旧状态复用**：首次启动自动复制旧 `kernelsu-tailscaled` 的 `tailscaled.state`，沿用原节点身份与 IP；旧数据不删，可回滚。
 - **隐藏登录助手**：默认无桌面图标、无最近任务；WebUI「打开登录助手」通过 root 显式启动；若 ROM 拦截后台拉起，会临时显示桌面图标兜底，打开后自动收起。
@@ -74,11 +75,23 @@ $M auth-retry      # 立即重试自动恢复
 $M auth-open       # 打开登录助手
 $M auth-url        # 当前登录链接（JSON）
 $M engine-status|engine-check|engine-prepare|engine-apply|engine-reset
-$M logs            # 脱敏日志
+$M logs            # 脱敏日志（含 tun-bridge.log）
 $M diagnostics     # 详细诊断（慢路径）
 ```
 
-数据目录 `/data/adb/tailscaled-next`：`tailscaled.state`、`config/module.conf`、`config/next-settings.json`、`config/lan-mode`、`logs/`、`run/`、`engines/`、`engine-current` 等。配置文件格式与旧模块兼容。
+数据目录 `/data/adb/tailscaled-next`：`tailscaled.state`、`config/module.conf`、`config/next-settings.json`、`config/lan-mode`、`logs/`（`nextd.log` / `tailscaled.log` / `tun-bridge.log` / `web.log`）、`run/`、`engines/`、`engine-current` 等。配置文件格式与旧模块兼容；`status` 里 `userspaceTun` 字段给出桥的运行状态、TUN 名、路由与 PID。
+
+## 用户空间模式（Rust 转发桥）
+
+在 `/data/adb/tailscaled-next/config/module.conf`（优先）或模块内 `tailscale/config/module.conf` 设置：
+
+```ini
+MODE=userspace
+TUN_NAME=tailscale0
+SOCKS_LISTEN=127.0.0.1:1055
+```
+
+保存后执行 `nextd restart`（或等守护下一轮巡查自动切换）：`tailscaled` 以 `--tun=userspace-networking --socks5-server=127.0.0.1:1055` 运行，`bin/tsnext-tun` 创建 TUN、配置地址 `100.100.100.1/32` 与 MTU 1280，把 `100.64.0.0/10` 写入 table 52（rule 5270，metric 5）接管 Tailscale 地址段流量，并在本地经 SOCKS5 转发 TCP/UDP。桥退出会清理路由与网卡；桥崩溃由 `nextd` 自动重启并在状态页标记「转发桥未就绪」。`status` 的 `userspaceTun` 字段可直接查看运行状态。
 
 ## 性能（实测，同机 Y700 / Android 16 / 双 Wi-Fi）
 
@@ -95,27 +108,27 @@ $M diagnostics     # 详细诊断（慢路径）
 
 ## 适用范围
 
-详见 [docs/scope.md](docs/scope.md)。要点：Y700 TB322FC / Android 16 / SukiSU 实测；arm64 only；`MODE=native` 完整支持，`userspace` 仅 SOCKS5；手动更新的官方引擎不带本项目的 LAN 兼容补丁（失败自动回滚，可恢复内置引擎）；自动恢复依赖登录助手保存的会话与网络可达登录服务。
+详见 [docs/scope.md](docs/scope.md)。要点：Y700 TB322FC / Android 16 / SukiSU 实测；arm64 only；`MODE=native` 走官方引擎内建 TUN；`MODE=userspace` 由自研 Rust 桥接管 `100.64.0.0/10`（仅 IPv4；UDP 依赖 tailscaled 的 SOCKS5 `UDP ASSOCIATE` 支持）；手动更新的官方引擎不带本项目的 LAN 兼容补丁（失败自动回滚，可恢复内置引擎）；自动恢复依赖登录助手保存的会话与网络可达登录服务。
 
 ## 构建 / 开发
 
 ```sh
 # 依赖：Rust 1.100 + aarch64-linux-android target + Android NDK + JDK17 + Android build-tools + Node
 bash scripts/build.sh          # 产物 build/Tailscaled-Next-beta1001.zip
-(cd core && cargo test)        # Rust 单测 13 条
-node --test tests/*.test.mjs   # WebUI/模块/多提供方/DNS/隐藏与品牌断言 20 条
+(cd core && cargo test)        # Rust 单测 21 条（nextd 14 + tsnext-tun 7）
+node --test tests/*.test.mjs   # WebUI/模块/多提供方/DNS/隐藏/品牌/转发桥断言 20 条
 bash scripts/deploy.sh         # 热部署到 USB 设备（默认 HA2A00BA）
 bash scripts/rollback.sh       # 回滚到 kernelsu-tailscaled
 ```
 
-`vendor/` 需要放置上游 v2.0.7 Release 的引擎文件（`tailscale-arm64`、`tailscaled-arm64`、`hev-socks5-tunnel-linux-arm64` 与 `VERSION.txt`），SHA-256 记录在 `vendor/upstream-sha256.txt`（源码仓库不提交二进制）。登录助手 APK 位于 `auth-app/`，用 `auth-app/build.sh` 手工构建（aapt2 + javac + d8 + apksigner，无 Gradle）。
+`vendor/` 需要放置上游 v2.0.7 Release 的引擎文件（`tailscale-arm64`、`tailscaled-arm64` 与 `VERSION.txt`），SHA-256 记录在 `vendor/upstream-sha256.txt`（源码仓库不提交二进制）。用户空间转发桥随 Rust 核心一起编译（同一 `core` 工程产出 `nextd` 与 `tsnext-tun` 两个二进制）。登录助手 APK 位于 `auth-app/`，用 `auth-app/build.sh` 手工构建（aapt2 + javac + d8 + apksigner，无 Gradle）。
 
 ## 致谢
 
 - [Tailscale](https://github.com/tailscale/tailscale)：daemon / CLI / 协议（BSD-3-Clause）
 - [WayneShao/KernelSU-Tailscaled](https://github.com/WayneShao/KernelSU-Tailscaled)：Android 兼容引擎、配置字段与产品思路（BSD-3-Clause）
 - [ryukora/Magisk-Tailscaled](https://github.com/ryukora/Magisk-Tailscaled)、ANASFANANI 等原作者
-- hev-socks5-tunnel（MIT）
+- [smoltcp](https://github.com/smoltcp-rs/smoltcp)：用户空间 TCP/IP 栈（0BSD）
 - KernelSU / SukiSU 管理器
 
 ## 许可

@@ -269,6 +269,11 @@ struct Daemon {
     exit: bool,
     registered: Option<File>,
     last_pref_fix_at: u64,
+    tun_bridge: Option<Child>,
+    tun_bridge_pid: i32,
+    tun_bridge_args: String,
+    tun_backoff_secs: u64,
+    tun_next_restart_at: u64,
 }
 
 impl Daemon {
@@ -281,6 +286,7 @@ impl Daemon {
             "daemonPid": self.tailscaled_pid,
             "daemonStartedAt": self.daemon_started_at,
             "webPid": self.web_pid,
+            "tunBridgePid": self.tun_bridge_pid,
             "auth": self.auth.to_json(),
         });
         let _ = util::write_private(&paths::runtime_file(), runtime.to_string().as_bytes());
@@ -322,9 +328,6 @@ impl Daemon {
             log_info(&msg);
         }
         let eng = engine::select()?;
-        if self.cfg.mode == "userspace" && !eng.hev.exists() {
-            return Err("用户空间 helper 不存在".into());
-        }
         let args: Vec<String> = {
             let tun = if self.cfg.mode == "native" { self.cfg.tun_name.clone() } else { "userspace-networking".into() };
             let mut a = vec![
@@ -474,9 +477,96 @@ impl Daemon {
         self.web_pid = 0;
     }
 
+    fn bridge_bin() -> std::path::PathBuf {
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                let candidate = dir.join("tsnext-tun");
+                if candidate.exists() {
+                    return candidate;
+                }
+            }
+        }
+        paths::mod_dir().join("bin/tsnext-tun")
+    }
+
+    /// Start the Rust userspace tunnel bridge (TUN + SOCKS5 forwarder). The
+    /// bridge installs its own route for 100.64.0.0/10 and removes it on exit.
+    fn spawn_tun_bridge(&mut self) -> Result<(), String> {
+        if self.cfg.mode != "userspace" {
+            return Ok(());
+        }
+        if let Some(c) = self.tun_bridge.as_mut() {
+            if let Ok(Some(_)) = c.try_wait() {
+                self.tun_bridge = None;
+                self.tun_bridge_pid = 0;
+            }
+        }
+        if self.tun_bridge.is_some() {
+            return Ok(());
+        }
+        let bin = Self::bridge_bin();
+        if !bin.exists() {
+            return Err("用户空间转发程序不存在".into());
+        }
+        // A pre-existing interface with this name is not ours (native mode
+        // tailscaled or a leftover); TUNSETIFF would fail or we would mistake
+        // it for a successful start.
+        if health::iface_exists(&self.cfg.tun_name) {
+            return Err(format!("网卡 {} 已存在，可能被原生模式或其他进程占用", self.cfg.tun_name));
+        }
+        let args = vec![
+            "--tun".to_string(),
+            self.cfg.tun_name.clone(),
+            "--socks".to_string(),
+            self.cfg.socks_listen.clone(),
+        ];
+        let mut child = escaped_command(&bin, &args, &[]).spawn().map_err(|e| format!("启动用户空间转发失败：{e}"))?;
+        if let Some(out) = child.stdout.take() {
+            spawn_reader(out, "tun-bridge.log");
+        }
+        if let Some(err) = child.stderr.take() {
+            spawn_reader(err, "tun-bridge.log");
+        }
+        self.tun_bridge_pid = child.id() as i32;
+        self.tun_bridge = Some(child);
+        self.tun_bridge_args = format!("--tun {} --socks {}", self.cfg.tun_name, self.cfg.socks_listen);
+        let deadline = Instant::now() + Duration::from_millis(3000);
+        loop {
+            if let Some(c) = self.tun_bridge.as_mut() {
+                if let Ok(Some(st)) = c.try_wait() {
+                    self.tun_bridge = None;
+                    self.tun_bridge_pid = 0;
+                    return Err(format!("用户空间转发进程提前退出（{st}），详见 tun-bridge.log"));
+                }
+            }
+            if health::iface_exists(&self.cfg.tun_name) {
+                log_info(&format!(
+                    "userspace tunnel bridge ready (tun {}, pid {})",
+                    self.cfg.tun_name, self.tun_bridge_pid
+                ));
+                self.tun_backoff_secs = 1;
+                self.tun_next_restart_at = 0;
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                self.stop_tun_bridge();
+                return Err("用户空间转发启动超时".into());
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn stop_tun_bridge(&mut self) {
+        if let Some(mut c) = self.tun_bridge.take() {
+            stop_child(&mut c, 900);
+        }
+        self.tun_bridge_pid = 0;
+    }
+
     fn stop_all_components(&mut self) {
         self.stop_login_child();
         self.stop_web();
+        self.stop_tun_bridge();
         self.stop_tailscaled();
     }
 
@@ -507,6 +597,13 @@ impl Daemon {
         }
         if let Err(e) = self.spawn_web() {
             log_info(&format!("web panel start failed: {e}"));
+        }
+        if self.cfg.mode == "userspace" && self.tailscaled.is_some() {
+            if let Err(e) = self.spawn_tun_bridge() {
+                log_info(&format!("userspace tunnel bridge start failed: {e}"));
+                self.tun_backoff_secs = (self.tun_backoff_secs * 2).clamp(1, 60);
+                self.tun_next_restart_at = util::now_secs() + self.tun_backoff_secs;
+            }
         }
         self.lifecycle = "running".into();
         self.write_runtime();
@@ -971,6 +1068,11 @@ impl Daemon {
     }
 
     fn dispatch(&mut self, value: &Value) -> Value {
+        // Commands that act on mode-dependent settings (restart/start after a
+        // config edit) must see the current module.conf, not the last tick's.
+        if let Ok(c) = config::load() {
+            self.cfg = c;
+        }
         let cmd = value.get("cmd").and_then(Value::as_str).unwrap_or("");
         match cmd {
             "ping" => json!({"ok": true, "message": "pong", "pid": std::process::id()}),
@@ -1211,12 +1313,31 @@ impl Daemon {
                 self.web_pid = 0;
             }
         }
+        if let Some(child) = self.tun_bridge.as_mut() {
+            if let Ok(Some(st)) = child.try_wait() {
+                log_error(&format!("userspace tunnel bridge exited unexpectedly ({st})"));
+                self.tun_bridge = None;
+                self.tun_bridge_pid = 0;
+                self.tun_next_restart_at = now + self.tun_backoff_secs.max(1);
+                self.tun_backoff_secs = (self.tun_backoff_secs * 2).clamp(1, 60);
+            }
+        }
     }
 
     fn tick(&mut self) {
         let now = util::now_secs();
+        let old_mode = self.cfg.mode.clone();
         if let Ok(c) = config::load() {
             self.cfg = c;
+        }
+        if self.cfg.mode != old_mode && self.tailscaled.is_some() {
+            log_info(&format!("mode changed {} -> {}; restarting runtime", old_mode, self.cfg.mode));
+            self.stop_all_components();
+            self.next_restart_at = now;
+            self.last_backend = None;
+        }
+        if self.cfg.mode != "userspace" && self.tun_bridge.is_some() {
+            self.stop_tun_bridge();
         }
         self.enabled = !(paths::mod_dir().join("disable").exists() || paths::mod_dir().join("remove").exists());
         if !self.enabled {
@@ -1277,6 +1398,23 @@ impl Daemon {
                 self.web_backoff_until = 0;
             }
         }
+        // Userspace tunnel bridge watchdog.
+        if self.cfg.mode == "userspace" && self.tailscaled.is_some() {
+            let desired = format!("--tun {} --socks {}", self.cfg.tun_name, self.cfg.socks_listen);
+            if self.tun_bridge.is_some() && self.tun_bridge_args != desired {
+                self.stop_tun_bridge();
+            }
+            if self.tun_bridge.is_none() && now >= self.tun_next_restart_at {
+                match self.spawn_tun_bridge() {
+                    Ok(()) => {}
+                    Err(e) => {
+                        log_info(&format!("userspace tunnel bridge start failed: {e}"));
+                        self.tun_backoff_secs = (self.tun_backoff_secs * 2).clamp(1, 60);
+                        self.tun_next_restart_at = now + self.tun_backoff_secs;
+                    }
+                }
+            }
+        }
         let status = if self.tailscaled.is_some() {
             localapi::status(&paths::socket_file(), 700).ok()
         } else {
@@ -1310,6 +1448,7 @@ impl Daemon {
             || backend.is_none()
             || self.auth.state == "attempting"
             || self.tailscaled.is_none()
+            || (self.cfg.mode == "userspace" && self.tun_bridge.is_none())
             || healed
             || has_health;
         let interval = if urgent { 2 } else { 10 };
@@ -1321,6 +1460,9 @@ impl Daemon {
         if self.next_restart_at > now {
             next = next.min(self.next_restart_at);
         }
+        if self.tun_next_restart_at > now {
+            next = next.min(self.tun_next_restart_at);
+        }
         self.next_health_at = next;
     }
 
@@ -1330,6 +1472,9 @@ impl Daemon {
             let mut deadline = self.next_health_at.max(now + 1);
             if self.next_restart_at > 0 && self.next_restart_at < deadline {
                 deadline = self.next_restart_at.max(now + 1);
+            }
+            if self.tun_next_restart_at > 0 && self.tun_next_restart_at < deadline {
+                deadline = self.tun_next_restart_at.max(now + 1);
             }
             let timeout_ms = ((deadline.saturating_sub(now)) * 1000).clamp(20, 10_000) as i32;
             let mut fds = [
@@ -1369,7 +1514,10 @@ impl Daemon {
                 break;
             }
             let now2 = util::now_secs();
-            if now2 >= self.next_health_at || (self.next_restart_at > 0 && now2 >= self.next_restart_at) {
+            if now2 >= self.next_health_at
+                || (self.next_restart_at > 0 && now2 >= self.next_restart_at)
+                || (self.tun_next_restart_at > 0 && now2 >= self.tun_next_restart_at)
+            {
                 self.tick();
             }
         }
@@ -1472,6 +1620,11 @@ pub fn run(boot: bool) -> i32 {
         exit: false,
         registered: Some(lock),
         last_pref_fix_at: 0,
+        tun_bridge: None,
+        tun_bridge_pid: 0,
+        tun_bridge_args: String::new(),
+        tun_backoff_secs: 1,
+        tun_next_restart_at: 0,
     };
     if boot && enabled {
         d.set_wanted(true);

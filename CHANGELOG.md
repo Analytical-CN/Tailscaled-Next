@@ -37,6 +37,13 @@
 - 修复登录链接获取仅依赖 CLI stdout 缓冲的问题：改为轮询本地 API 的 `AuthURL` 并落盘 0600。
 - 兼容含空格工程路径的 APK 构建（javac/d8 改为 bash 数组传参）。
 
+### 用户空间转发桥（`MODE=userspace`，Rust 自研）
+
+- 新增 `bin/tsnext-tun`（同一 Rust 工程，smoltcp 0.12 0BSD）：自建 TUN（默认 `tailscale0`，MTU 1280，地址 `100.100.100.1/32`），写入 table 52 路由 `100.64.0.0/10 metric 5`（必要时添加 rule 5270 lookup 52；适配 Android per-network fwmark 规则绕过 main 表的行为），SIGTERM/SIGINT 时删除路由/规则并关闭 TUN。
+- TCP：smoltcp `any_ip` 透明接收任意目的地址（按新 SYN 为每条流建监听 socket），32 KB 缓冲、最多 32 并发流，逐流转本地 SOCKS5 `CONNECT`；UDP：按应用源端点建立 SOCKS5 `UDP ASSOCIATE`，组装 SOCKS5 UDP 头并经 TUN 写回原始 IPv4/UDP 回包。
+- `nextd` 集成：启动/停止/看门狗/就绪探测（防既有同网卡误判）、崩溃退避重启、`userspaceTun` 状态字段、诊断项 `userspace-bridge-down`、`tun-bridge.log`、`MODE` 变更热切换（`restart`/`dispatch` 先重载配置，tick 检测模式变化并重启运行时）。
+- 移除随包的 `hev-socks5-tunnel` 二进制、YAML 与致谢；构建/安装/测试/文档同步更新。
+
 ### 打包与发行
 
 - 模块元数据：`updateJson` 指向本仓库 `update.json`；新增 `update.json` 更新通道。
@@ -47,7 +54,7 @@
 ### 已知限制
 
 - 仅 arm64-v8a；Y700 TB322FC / Android 16 / SukiSU 实测，其它机型与管理器未验证。
-- `MODE=userspace` 仅 SOCKS5（不自动配置 hev-socks5-tunnel TUN 路由）。
-- 数据面与 TUN 复用 Tailscale 引擎（含上游 Android 兼容补丁），未自行重写；手动更新官方引擎后不带 `KST_LOCAL_LAN_TUN` 兼容补丁。
+- `MODE=userspace` 由 Rust `tsnext-tun` 接管 `100.64.0.0/10`（仅 IPv4、不处理 ICMP/分片；UDP 依赖 tailscaled 的 `UDP ASSOCIATE` 支持，尚未在真机对真实 tailscaled 验证）。
+- 原生模式数据面与 TUN 复用 Tailscale 引擎（含上游 Android 兼容补丁），未自行重写；手动更新官方引擎后不带 `KST_LOCAL_LAN_TUN` 兼容补丁。
 - `restart` 后恢复 `Running` 约 9–15 s，由 Tailscale 控制面握手决定。
 - 登录助手需至少手动打开一次；被系统清理或重启后需重新打开一次；静默恢复需要已保存会话且网络可达登录服务。

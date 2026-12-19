@@ -17,7 +17,6 @@ unzip -oq "$ZIPFILE" -x 'META-INF/*' -d "$MODPATH" || abort "Module extraction f
 ( cd "$MODPATH" && sha256sum -c manifest.sha256 >/dev/null 2>&1 ) || abort "Payload integrity verification failed"
 
 chmod 0755 "$MODPATH/bin/nextd" "$MODPATH/bin/tailscale" "$MODPATH/bin/tailscaled" 2>/dev/null
-[ -f "$MODPATH/bin/hev-socks5-tunnel" ] && chmod 0755 "$MODPATH/bin/hev-socks5-tunnel"
 chmod 0755 "$MODPATH/control.sh" "$MODPATH/service.sh" "$MODPATH/action.sh" "$MODPATH/uninstall.sh" 2>/dev/null
 chmod 0644 "$MODPATH/module.prop" 2>/dev/null
 

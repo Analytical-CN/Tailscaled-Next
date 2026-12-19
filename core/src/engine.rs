@@ -15,7 +15,6 @@ pub struct Engine {
     pub source: &'static str,
     pub tailscale: PathBuf,
     pub tailscaled: PathBuf,
-    pub hev: PathBuf,
 }
 
 pub fn version_valid(v: &str) -> bool {
@@ -105,7 +104,6 @@ pub fn select() -> Result<Engine, String> {
         source: "bundled",
         tailscale: moddir.join("bin/tailscale"),
         tailscaled: moddir.join("bin/tailscaled"),
-        hev: moddir.join("bin/hev-socks5-tunnel"),
     };
     let pointer = paths::engine_current();
     if let Ok(meta) = fs::symlink_metadata(&pointer) {
@@ -125,7 +123,6 @@ pub fn select() -> Result<Engine, String> {
                             return Ok(Engine {
                                 tailscale: target.join("bin/tailscale"),
                                 tailscaled: target.join("bin/tailscaled"),
-                                hev: PathBuf::from("/data/adb/modules/tailscaled-next/bin/hev-socks5-tunnel"),
                                 dir: target,
                                 version: ver,
                                 source: "external",

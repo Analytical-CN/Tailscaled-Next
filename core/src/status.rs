@@ -23,6 +23,9 @@ pub struct Ctx<'a> {
     pub tun_exists: bool,
     pub addrs_ok: bool,
     pub key_expired: bool,
+    /// Userspace mode only: the Rust tunnel bridge is alive and its TUN
+    /// interface exists. Always true in native mode.
+    pub userspace_tun_ok: bool,
 }
 
 pub struct Verdict {
@@ -95,6 +98,15 @@ pub fn classify(c: &Ctx) -> Verdict {
             }
             if c.native && !c.addrs_ok {
                 return v("degraded", "degraded", "地址未就绪", "Tailscale 已连接，但 Tailscale 地址尚未配置到网卡，请稍候或重启服务".into(), "restart");
+            }
+            if !c.native && !c.userspace_tun_ok {
+                return v(
+                    "degraded",
+                    "degraded",
+                    "转发桥未就绪",
+                    "Tailscale 已运行，但用户空间转发桥未接管 Tailscale 网段流量；守护正在自动重试".into(),
+                    "wait",
+                );
             }
             if let Some(h) = c.health.first() {
                 if health_is_network(h) {
@@ -182,6 +194,8 @@ pub fn collect() -> Value {
     }
     let tailscaled_pid = runtime.get("daemonPid").and_then(Value::as_i64).unwrap_or(0) as i32;
     let mut tailscaled_alive = util::pid_alive(tailscaled_pid);
+    let tun_bridge_pid = runtime.get("tunBridgePid").and_then(Value::as_i64).unwrap_or(0) as i32;
+    let tun_bridge_alive = tun_bridge_pid > 0 && util::pid_alive(tun_bridge_pid);
 
     let sock = paths::socket_file();
     let mut status_value: Option<Value> = None;
@@ -290,6 +304,7 @@ pub fn collect() -> Value {
     let tun_exists = if native { health::iface_exists(&cfg.tun_name) } else { true };
     let addrs = if native && tun_exists { health::iface_addrs(&cfg.tun_name) } else { Vec::new() };
     let addrs_ok = ipv4.as_ref().map(|ip| addrs.iter().any(|a| a == ip)).unwrap_or(false);
+    let userspace_tun_ok = native || (tun_bridge_alive && health::iface_exists(&cfg.tun_name));
 
     let prefs_value = if backend.is_some() {
         localapi::prefs(&sock, 600).ok()
@@ -323,6 +338,7 @@ pub fn collect() -> Value {
         tun_exists,
         addrs_ok,
         key_expired,
+        userspace_tun_ok,
     };
     let verdict = classify(&ctx);
 
@@ -347,6 +363,13 @@ pub fn collect() -> Value {
             diag("native-interface-missing", "error", "Tailscale 虚拟网卡不存在");
         } else if native && !addrs_ok {
             diag("native-address-missing", "warning", "Tailscale 地址未出现在网卡上");
+        }
+    }
+    if !native && enabled && wanted && tailscaled_alive {
+        if !tun_bridge_alive {
+            diag("userspace-bridge-down", "error", "用户空间转发桥未运行");
+        } else if !health::iface_exists(&cfg.tun_name) {
+            diag("userspace-interface-missing", "error", "用户空间转发网卡不存在");
         }
     }
     if !effective_health.is_empty() {
@@ -425,11 +448,20 @@ pub fn collect() -> Value {
             "lastSuccessAt": last_success_at,
             "nextRetryIn": next_retry_in,
         },
+        "userspaceTun": {
+            "enabled": !native,
+            "running": tun_bridge_alive,
+            "tun": cfg.tun_name,
+            "route": "100.64.0.0/10",
+            "routeMetric": 5,
+            "pid": tun_bridge_pid,
+        },
         "runtime": {
             "nextdPid": nextd_pid,
             "nextdAlive": supervisor_alive,
             "tailscaledPid": tailscaled_pid,
             "tailscaledAlive": tailscaled_alive,
+            "tunBridgePid": tun_bridge_pid,
         },
         "engine": engine_info,
         "diagnostics": diagnostics,
@@ -462,6 +494,7 @@ pub fn collect_logs() -> String {
     for (name, file) in [
         ("nextd", paths::log_dir().join("nextd.log")),
         ("tailscaled", paths::log_dir().join("tailscaled.log")),
+        ("tun-bridge", paths::log_dir().join("tun-bridge.log")),
         ("web", paths::log_dir().join("web.log")),
     ] {
         out.push_str(&format!("=== {name}.log ===\n"));
@@ -573,6 +606,7 @@ mod tests {
             tun_exists: true,
             addrs_ok: true,
             key_expired: false,
+            userspace_tun_ok: true,
         }
     }
 
@@ -581,6 +615,20 @@ mod tests {
         let v = classify(&base());
         assert_eq!(v.verdict, "ok");
         assert_eq!(v.lifecycle, "running");
+    }
+
+    #[test]
+    fn userspace_bridge_down_is_degraded() {
+        let mut c = base();
+        c.native = false;
+        c.tun_exists = true;
+        c.addrs_ok = false;
+        c.userspace_tun_ok = true;
+        assert_eq!(classify(&c).verdict, "ok");
+        c.userspace_tun_ok = false;
+        let v = classify(&c);
+        assert_eq!(v.verdict, "degraded");
+        assert_eq!(v.title, "转发桥未就绪");
     }
 
     #[test]

@@ -105,3 +105,29 @@
 ## 9. 许可标注更正
 
 - 经 GitHub API 核对，hev-socks5-tunnel（heiher/hev-socks5-tunnel）实际为 **MIT** 许可；上游 NOTICE 将其误标为 BSD-3-Clause，本仓库此前沿用该错误。已更正 WebUI 关于卡、NOTICE、README、`docs/scope.md` 与对应测试断言；Tailscale 引擎仍为 BSD-3-Clause。
+
+
+## 10. 用户空间转发桥（Rust `tsnext-tun`，19:00–19:18）
+
+**实现**：同一 Rust 工程新增 `core/src/bin/tsnext-tun/`（`main.rs` / `tun.rs` / `socks.rs`，smoltcp 0.12，0BSD）。`nextd` 在 `MODE=userspace` 时拉起并看门狗管理；TUN 默认 `tailscale0`、MTU 1280、地址 `100.100.100.1/32`；路由写入 table 52（`100.64.0.0/10 ... metric 5`）+ 必要时添加 rule 5270 lookup 52（实测 Android per-network fwmark 规则会绕过 main 表：main 表加 `10.99.0.0/24 dev lo` 后 `ip route get 10.99.0.1` 仍返回 `via 10.79.255.254 dev wlan1 table wlan1`）；TCP 经 smoltcp（`any_ip`，每新 SYN 建监听 socket）转本地 SOCKS5 `CONNECT`；UDP 经 `UDP ASSOCIATE` + 原始 IPv4/UDP 回包写回 TUN。已移除 hev 二进制/YAML/致谢，模块收窄为 `nextd` + `tailscaled`/`tailscale` + `tsnext-tun` + APK + WebUI。
+
+**测试（主机）**：`cargo test` 21 条通过（nextd 14、tsnext-tun 7：Socks5 CONNECT/UDP ASSOCIATE 编解码与拒绝、IPv4 头/TCP flags/UDP 校验和/分片过滤）；`node --test` 20/20；构建产物 `build/Tailscaled-Next-beta1001.zip` sha256 `7b790eba…`。
+
+**设备隔离测试（Y700，`tsnext-test0` / `10.99.0.0/24`，测试 SOCKS5 服务在主机经 adb reverse 接入）**：
+- `ip route get 10.99.0.1` → `dev tsnext-test0 table 52 src 10.99.0.2`；
+- `curl http://10.99.0.1:18080/` → `hello via rust bridge`（TCP 经 smoltcp → SOCKS5 CONNECT）；
+- 设备端 C 探测程序 UDP `pingudp` 往返成功（`udp-reply:pingudp`），桥日志记录 `udp flow` / `udp associate ready ... relay 127.0.0.1:18081` / `udp reply ... (7 bytes)`；
+- SIGTERM 后 `tsnext-tun: stopped`、table 52 测试路由消失、`tsnext-test0` 不存在；SIGKILL 场景由内核关闭 fd 清接口，守护自重拉。
+
+**真实 userspace 模式（Y700，`MODE=userspace` 写入 `/data/adb/tailscaled-next/config/module.conf`）**：
+- 进程：`tailscaled --tun=userspace-networking --socks5-server=127.0.0.1:1055` + `tsnext-tun --tun tailscale0 --socks 127.0.0.1:1055`；`nextd.log`：`userspace tunnel bridge ready (tun tailscale0, pid 27385)`，`backend -> Running`；`status`：`mode=userspace, verdict=ok, backendState=Running, userspaceTun={enabled:true,running:true,pid:27385,tun:tailscale0,route:100.64.0.0/10,routeMetric:5}`。
+- 路由：`ip rule show` 含 `5270: from all lookup 52`；table 52 含 `100.64.0.0/10 dev tailscale0 scope link metric 5`；`ip addr show tailscale0` 为 `100.100.100.1/32`。
+- 端到端：设备 `curl http://100.123.176.30:18082/`（主机 Tailscale 地址上的 HTTP 服务）返回 `hello from host tailnet via userspace bridge`（TUN → tsnext-tun → tailscaled SOCKS5 → 尾网 → 主机）。
+- 自愈：`kill -9 <tsnext-tun pid>` 后 1 s 内守护重新拉起新 pid（27944），table 52 路由仍在，`curl` 再次成功。
+- 回切 native：删除数据目录 `config/module.conf` 并 `nextd restart`；`tailscaled --tun=tailscale0`、`tailscale0` 地址恢复 `100.115.103.14/32`、table 52 为原生 Tailscale 主机路由（无 `100.64.0.0/10 ... metric 5` 残留）、`tsnext-tun` 进程不存在、`status: verdict=ok, mode=native, Running`。
+
+**本轮修复的缺陷**：① `nextd restart`/dispatch 未先重载配置导致切换模式时用旧 `MODE` 启动（已在 dispatch 入口与 tick 模式变化检测中修复，模式变化会停掉旧运行时并按新配置重启）；② 桥就绪判断只看网卡存在，可能把原生 `tailscale0` 误判为桥已就绪（已改为启动前拒绝已存在网卡，并先检查子进程存活）；③ 拨号超时条件误用 `out_tx == None`，会在远程 EOF 后误杀长连接（改为仅 `dial_rx.is_some()` 时计时）；④ 入站缓冲满时直接丢块，改为停止取数保留通道背压。
+
+**部署后校验**：模块 25 文件（24 payload），`sha256sum -c manifest.sha256` 24/24 OK；`bin/` 仅 `nextd, tailscale, tailscaled, tsnext-tun`，已无 hev 文件/YAML；`NOTICE` 已更新（smoltcp 0BSD、Rust crates 说明）；当前 `verdict=ok / Running / 100.115.103.14`，`userspaceTun.enabled=false`。
+
+**明确未验证**：tailscaled 真实 SOCKS5 的 `UDP ASSOCIATE` 支持情况（真机只验证 TCP 经真实 tailscaled 的 userspace 模式；UDP 仅对测试 SOCKS5 服务端验证）；DNS（100.100.100.100:53）经 SOCKS5 UDP 的真实行为；长时间大流量吞吐/并发（32 流上限）。本轮 USB 设备 `HA2A00BA` 不在线，改用 Y700 的局域网 adb `10.79.196.81:5354` 与尾网 adb `100.115.103.14:5354`。

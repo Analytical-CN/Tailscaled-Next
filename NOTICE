@@ -15,9 +15,11 @@ Third-party components bundled or invoked by this distribution:
    WayneShao/KernelSU-Tailscaled (BSD-3-Clause) and retains its upstream
    copyright notices.
 
-2. hev-socks5-tunnel is distributed under the MIT license by its
-   respective authors (https://github.com/heiher/hev-socks5-tunnel). It is bundled for the optional userspace SOCKS mode; the
-   default native mode does not use it.
+2. The userspace tunnel bridge (bin/tsnext-tun) is part of this project. It
+   links the smoltcp TCP/IP stack (0BSD license, https://github.com/smoltcp-rs/smoltcp)
+   and Rust crates from crates.io under MIT/Apache-2.0 (including libc,
+   serde_json, sha2 and their transitive dependencies pinned in Cargo.lock).
+   hev-socks5-tunnel is no longer bundled or used.
 
 3. KernelSU / SukiSU provides the module runtime and WebUI bridge. The WebUI
    bundle in this repository talks to the injected `window.ksu` bridge with a
@@ -27,5 +29,5 @@ Third-party components bundled or invoked by this distribution:
    KernelSU-Tailscaled and ANASFANANI's original module work. Design ideas and
    configuration field names follow those projects.
 
-No part of this project claims ownership of Tailscale, WireGuard, hev-socks5-tunnel,
+No part of this project claims ownership of Tailscale, WireGuard, smoltcp,
 KernelSU, or any third-party trademark.

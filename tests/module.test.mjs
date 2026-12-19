@@ -28,7 +28,7 @@ test("built module tree contains runtime, webui, helper and engine", (t) => {
   }
   for (const rel of [
     "module.prop", "service.sh", "action.sh", "uninstall.sh", "control.sh", "customize.sh",
-    "bin/nextd", "bin/tailscale", "bin/tailscaled", "engine-version",
+    "bin/nextd", "bin/tsnext-tun", "bin/tailscale", "bin/tailscaled", "engine-version",
     "webroot/index.html", "webroot/assets/app.js", "webroot/assets/logic.js", "webroot/assets/style.css",
     "auth/tailscaled-next-auth.apk",
   ]) {
@@ -36,6 +36,8 @@ test("built module tree contains runtime, webui, helper and engine", (t) => {
   }
   const nextd = fs.statSync(path.join(MOD, "bin/nextd"));
   assert.ok(nextd.size > 100_000 && nextd.size < 3_000_000, `unexpected nextd size ${nextd.size}`);
+  const bridge = fs.statSync(path.join(MOD, "bin/tsnext-tun"));
+  assert.ok(bridge.size > 100_000 && bridge.size < 3_000_000, `unexpected tsnext-tun size ${bridge.size}`);
   assert.equal(fs.readFileSync(path.join(MOD, "engine-version"), "utf8").trim(), "v1.106.5");
   const webSizes = ["index.html", "assets/app.js", "assets/logic.js", "assets/style.css"]
     .reduce((sum, f) => sum + fs.statSync(path.join(MOD, "webroot", f)).size, 0);
@@ -57,7 +59,7 @@ test("built manifest verifies every payload file", (t) => {
     const actual = crypto.createHash("sha256").update(fs.readFileSync(path.join(MOD, rel))).digest("hex");
     assert.equal(actual, hash, `hash mismatch for ${rel}`);
   }
-  for (const required of ["bin/nextd", "bin/tailscaled", "webroot/index.html", "manifest.sha256"]) {
+  for (const required of ["bin/nextd", "bin/tsnext-tun", "bin/tailscaled", "webroot/index.html", "manifest.sha256"]) {
     // manifest itself is not listed by design
     if (required === "manifest.sha256") continue;
     assert.ok(listed.has(required), `not in manifest: ${required}`);
@@ -92,7 +94,7 @@ test("licensing and update channel are AGPL-3.0 with GitHub update.json", () => 
   const changelog = read("CHANGELOG.md");
   assert.match(changelog, /## beta1001/);
   const readme = read("README.md");
-  assert.match(readme, /没有重写 TUN 组件/);
+  assert.match(readme, /用户空间转发桥/);
   assert.match(readme, /AGPL-3\.0-only/);
   function read(p) { return fs.readFileSync(path.join(ROOT, p), "utf8"); }
 });
