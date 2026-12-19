@@ -235,6 +235,11 @@ test("ADB has its own page and home shows disable-service beside restart", () =>
     assert.ok(!settingsPage.includes(`id="${id}"`), `settings page should not contain #${id}`);
   }
   assert.match(indexHtml, /<button type="button" class="tab" data-tab="adb">[\s\S]*?<span>ADB<\/span>/);
+  const tabs = [...indexHtml.matchAll(/class="tab(?: active)?" data-tab="(\w+)"/g)].map((m) => m[1]);
+  assert.deepEqual(tabs, ["status", "engine", "adb", "settings"]);
+  const pages = [...indexHtml.matchAll(/<section id="page-(\w+)" class="page"/g)].map((m) => m[1]);
+  assert.deepEqual(pages, ["status", "engine", "adb", "settings"]);
+  assert.ok(indexHtml.indexOf('id="page-adb"') < indexHtml.indexOf('id="page-settings"'));
   assert.match(css, /grid-template-columns: repeat\(4, 1fr\)/);
   assert.match(appJs, /function renderAdbPage\(\)/);
   assert.match(appJs, /renderAdbPage\(\);/);

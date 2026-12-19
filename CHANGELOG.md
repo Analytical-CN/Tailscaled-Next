@@ -96,6 +96,11 @@
 - 布局现状：状态（结论 + 自动恢复登录合并卡 + 连接信息）/ 引擎（版本与更新）/ 设置（局域网访问模式 + 详细诊断与日志 + 关于）/ ADB（USB 调试 + 三段静默 + 维持 ADB 调试）。
 - 测试 Node 35/35（更新 `secondary actions` 断言新增 `stop/禁用服务`，USB 卡断言改为无 `adb-silent-apply` 且存在即时 `handleAction("apply-adb-silent")`，新增 ADB 页归属与服务控制移除断言）；README / scope / verification §17 同步。
 
+### WebUI：ADB 与设置页签换位（2026-12-20 凌晨）
+
+- 底部导航与页面文档顺序由「状态 / 引擎 / 设置 / ADB」调整为「状态 / 引擎 / ADB / 设置」（`index.html` 交换两个页签按钮与两个页面区块，`app.js` 逻辑不变）。
+- 测试 Node 35/35（在 ADB 页断言中新增 tab 顺序与 section 顺序断言）。
+
 ### 打包与发行
 
 - 模块元数据：`updateJson` 指向本仓库 `update.json`；新增 `update.json` 更新通道。
