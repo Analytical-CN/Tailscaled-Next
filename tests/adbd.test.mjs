@@ -30,11 +30,42 @@ test("adbd maintenance is wired through config, daemon and status", () => {
   assert.match(health, /tcp_listening_any/);
 });
 
-test("adbd maintenance keeps the authorization boundary", () => {
+test("adbd maintenance keeps the authorization boundary in adbd.rs", () => {
   const adbd = read("core/src/adbd.rs");
   assert.doesNotMatch(adbd, /write.*adb_keys|adb_keys.*write/i);
   assert.doesNotMatch(adbd, /"pair"|adb pair|uiautomator|input tap/i);
   assert.doesNotMatch(adbd, /am start|monkey/);
+});
+
+test("adb proxy only auto-authorizes tailnet-presented keys without UI automation", () => {
+  const proxy = read("core/src/adbproxy.rs");
+  const daemon = read("core/src/daemon.rs");
+  assert.match(proxy, /fn is_tailnet_ip/);
+  assert.match(proxy, /o\[0\] == 100 && \(o\[1\] & 0xc0\) == 64/);
+  assert.match(proxy, /ADB_AUTH_RSAPUBLICKEY/);
+  assert.match(proxy, /ADB_KEYS_PATH/);
+  assert.doesNotMatch(proxy, /uiautomator|input tap|input keyevent|am start|monkey|accessibility/i);
+  assert.match(daemon, /"adb-usb-on" \| "adb-usb-off"/);
+  assert.match(daemon, /"adb-silent"/);
+  assert.match(daemon, /"adb-usb-on" \| "adb-usb-off" \| "adb-silent"/);
+  assert.match(daemon, /_adb-proxy/);
+  const status = read("core/src/status.rs");
+  for (const field of ["usbDebugging", "silentActive", "proxyRunning", "backendPort", "secureOverride", "autoAuthorized", "adb-silent-not-ready"]) {
+    assert.ok(status.includes(field), `missing status field ${field}`);
+  }
+  const config = read("core/src/config.rs");
+  assert.match(config, /adbSilent/);
+  assert.match(config, /parse_adb_silent/);
+  assert.match(config, /cfg\.adb_silent = settings/);
+});
+
+test("USB debugging master switch and silent modes are documented", () => {
+  const readme = read("README.md");
+  assert.match(readme, /USB 调试/);
+  assert.match(readme, /仅特权/);
+  assert.match(readme, /一律允许/);
+  const changelog = read("CHANGELOG.md");
+  assert.match(changelog, /静默/);
 });
 
 test("adbd maintenance is off by default and documented", () => {

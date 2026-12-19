@@ -10,6 +10,13 @@ pub const DEFAULT_ADBD_PORT: u16 = 5354;
 pub const ADBD_MIN_PORT: u16 = 1024;
 pub const ADBD_MAX_PORT: u16 = 65535;
 
+pub fn parse_adb_silent(raw: &str) -> Result<String, String> {
+    match raw.trim() {
+        "off" | "privileged" | "all" => Ok(raw.trim().to_string()),
+        _ => Err("静默调试模式无效：仅支持 off / privileged / all".into()),
+    }
+}
+
 pub fn parse_adbd_port(raw: &str) -> Result<u16, String> {
     let s = raw.trim();
     if s.is_empty()
@@ -59,6 +66,7 @@ pub struct Config {
     pub auth_providers: Vec<String>,
     pub adbd_keep: bool,
     pub adbd_port: u16,
+    pub adb_silent: String,
 }
 
 impl Default for Config {
@@ -77,6 +85,7 @@ impl Default for Config {
             auth_providers: ALLOWED_PROVIDERS.iter().map(|s| s.to_string()).collect(),
             adbd_keep: false,
             adbd_port: DEFAULT_ADBD_PORT,
+            adb_silent: "off".into(),
         }
     }
 }
@@ -235,6 +244,11 @@ fn apply_adbd_settings(cfg: &mut Config, settings: &Value) {
         .filter(|p| (ADBD_MIN_PORT as u64..=ADBD_MAX_PORT as u64).contains(p))
         .map(|p| p as u16)
         .unwrap_or(DEFAULT_ADBD_PORT);
+    cfg.adb_silent = settings
+        .get("adbSilent")
+        .and_then(Value::as_str)
+        .and_then(|s| parse_adb_silent(s).ok())
+        .unwrap_or_else(|| "off".into());
 }
 
 fn update_setting(key: &str, value: Value) -> Result<(), String> {
@@ -252,6 +266,11 @@ fn update_setting(key: &str, value: Value) -> Result<(), String> {
 
 pub fn save_adbd_keep(enabled: bool) -> Result<(), String> {
     update_setting("adbdKeep", json!(enabled))
+}
+
+pub fn save_adb_silent(mode: &str) -> Result<(), String> {
+    let mode = parse_adb_silent(mode)?;
+    update_setting("adbSilent", json!(mode))
 }
 
 pub fn save_adbd_port(port: u16) -> Result<(), String> {
@@ -323,10 +342,19 @@ mod tests {
         assert!(parse_adbd_port("05354").is_err());
         assert!(parse_adbd_port("5354;reboot").is_err());
         assert!(parse_adbd_port("").is_err());
+        assert_eq!(parse_adb_silent("off"), Ok("off".into()));
+        assert_eq!(parse_adb_silent(" privileged "), Ok("privileged".into()));
+        assert_eq!(parse_adb_silent("all"), Ok("all".into()));
+        assert!(parse_adb_silent("yes").is_err());
+        let fresh = parse("MODE=native\n", None, false, "").unwrap();
+        assert_eq!(fresh.adb_silent, "off");
         let mut cfg = Config::default();
-        apply_adbd_settings(&mut cfg, &json!({"adbdKeep": true, "adbdPort": 12345}));
+        apply_adbd_settings(&mut cfg, &json!({"adbdKeep": true, "adbdPort": 12345, "adbSilent": "privileged"}));
         assert!(cfg.adbd_keep);
         assert_eq!(cfg.adbd_port, 12345);
+        assert_eq!(cfg.adb_silent, "privileged");
+        apply_adbd_settings(&mut cfg, &json!({"adbdKeep": false, "adbSilent": "bogus"}));
+        assert_eq!(cfg.adb_silent, "off");
         let mut cfg = Config::default();
         apply_adbd_settings(&mut cfg, &json!({"adbdKeep": "yes", "adbdPort": 80}));
         assert!(!cfg.adbd_keep);

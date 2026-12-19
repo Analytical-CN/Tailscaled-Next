@@ -445,3 +445,9 @@ button.about-item:active { background: var(--accent-soft); transform: scale(0.99
   box-shadow: inset 0 0 0 1px var(--line);
 }
 .adbd-connect code { font-size: 12.5px; overflow-wrap: anywhere; min-width: 0; }
+
+/* USB 调试与静默模式 */
+.adb-silent-block { margin-top: 12px; }
+.adb-silent-block > .label { display: block; margin-bottom: 6px; }
+.adb-silent-block .segmented { margin-bottom: 8px; }
+.adb-silent-block .actions { margin-top: 6px; }

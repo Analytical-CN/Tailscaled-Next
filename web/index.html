@@ -126,12 +126,33 @@
           <div id="settings-auth-actions" class="actions compact"></div>
         </div>
 
+        <div class="card" id="adb-debug-card">
+          <div class="card-title">
+            <h2>USB 调试</h2>
+            <button id="adb-usb" class="switch" type="button" role="switch" aria-checked="false" aria-label="开启 USB 调试"><span></span></button>
+          </div>
+          <p class="muted small">控制系统「USB 调试」总开关（adb_enabled）。关闭后 adbd 停止，USB、无线与 Tailscale 上的 ADB 都会断开；本面板可在设备本机重新开启。</p>
+          <div class="adb-silent-block">
+            <div class="label">静默 USB 调试（免授权弹窗）</div>
+            <div id="adb-silent-options" class="segmented" role="radiogroup" aria-label="静默 USB 调试模式">
+              <button type="button" role="radio" data-silent="off" aria-checked="true">关闭</button>
+              <button type="button" role="radio" data-silent="privileged" aria-checked="false">仅特权（Tailscale）</button>
+              <button type="button" role="radio" data-silent="all" aria-checked="false">一律允许</button>
+            </div>
+            <p id="adb-silent-desc" class="muted small"></p>
+            <p id="adb-silent-hint" class="muted small"></p>
+            <div class="actions compact">
+              <button id="adb-silent-apply" class="btn small primary" type="button">应用静默模式</button>
+            </div>
+          </div>
+        </div>
+
         <div class="card" id="adbd-card">
           <div class="card-title">
             <h2>维持 ADB 调试</h2>
             <button id="adbd-keep" class="switch" type="button" role="switch" aria-checked="false" aria-label="开启维持 ADB 调试"><span></span></button>
           </div>
-          <p class="muted small">让设备保持 TCP 调试监听；重启或系统关闭 adbd 后自动恢复。adbd 会监听所有网络接口，连接仍由系统 RSA 授权（首次连接请在设备上点“允许”）。</p>
+          <p class="muted small">让设备保持 TCP 调试监听；重启或系统关闭 adbd 后自动恢复。adbd 监听所有网络接口；默认仍由系统 RSA 授权，开启「仅特权」静默调试后仅本模块 Tailscale 地址上的 ADB 免弹窗。</p>
           <div class="adbd-row">
             <label class="label" for="adbd-port">端口</label>
             <input id="adbd-port" class="input" type="number" inputmode="numeric" min="1024" max="65535" step="1" value="5354" aria-label="ADB TCP 端口">

@@ -5,7 +5,7 @@ use std::time::Instant;
 use crate::config::Config;
 use crate::paths;
 use crate::util;
-use crate::{config, engine, health, localapi};
+use crate::{adbd, config, engine, health, localapi};
 
 pub struct Ctx<'a> {
     pub enabled: bool,
@@ -309,13 +309,18 @@ pub fn collect() -> Value {
     let addrs = if native && tun_exists { health::iface_addrs(&cfg.tun_name) } else { Vec::new() };
     let addrs_ok = ipv4.as_ref().map(|ip| addrs.iter().any(|a| a == ip)).unwrap_or(false);
     let userspace_tun_ok = native || (tun_bridge_alive && health::iface_exists(&cfg.tun_name));
+    let usb_debugging = adbd::usb_enabled();
+    let usb_on = usb_debugging.unwrap_or(false);
+    let adb_policy = runtime.get("adbPolicy");
     let adbd_rt = runtime.get("adbd");
     let adbd_rt_state = adbd_rt.and_then(|a| a.get("state")).and_then(Value::as_str).unwrap_or("off");
     let adbd_rt_error = adbd_rt.and_then(|a| a.get("lastError")).and_then(Value::as_str).unwrap_or("");
     let adbd_listening = health::tcp_listening_any(cfg.adbd_port);
     let adbd_rt_pid = adbd_rt.and_then(|a| a.get("pid")).and_then(Value::as_i64).unwrap_or(0) as i32;
     let adbd_pid = if cfg.adbd_keep && adbd_rt_pid > 0 && util::pid_alive(adbd_rt_pid) { adbd_rt_pid } else { 0 };
-    let adbd_state = if !cfg.adbd_keep {
+    let adbd_state = if !usb_on {
+        "off"
+    } else if !cfg.adbd_keep {
         if adbd_rt_state == "stopping" && adbd_listening { "stopping" } else { "off" }
     } else if adbd_listening {
         "ok"
@@ -325,6 +330,30 @@ pub fn collect() -> Value {
         "starting"
     };
     let adbd_error = if cfg.adbd_keep && adbd_state == "failed" { adbd_rt_error.to_string() } else { String::new() };
+    let proxy_pid = adb_policy.and_then(|p| p.get("proxyPid")).and_then(Value::as_i64).unwrap_or(0) as i32;
+    let backend_port = adb_policy.and_then(|p| p.get("backendPort")).and_then(Value::as_u64).unwrap_or(0) as u16;
+    let proxy_running = proxy_pid > 0 && util::pid_alive(proxy_pid);
+    let secure_override = adb_policy.and_then(|p| p.get("secureOverride")).and_then(Value::as_bool).unwrap_or(false);
+    let policy_error = adb_policy.and_then(|p| p.get("lastError")).and_then(Value::as_str).unwrap_or("").to_string();
+    let proxy_stats: Value = fs::read_to_string(paths::adb_proxy_stats_file())
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or(Value::Null);
+    let auto_authorized = proxy_stats.get("autoAuthorized").and_then(Value::as_u64).unwrap_or(0);
+    let last_auto_host = proxy_stats.get("lastHost").and_then(Value::as_str).unwrap_or("").to_string();
+    let last_auto_at = proxy_stats.get("lastAutoAt").and_then(Value::as_u64).unwrap_or(0);
+    let silent_mode = cfg.adb_silent.clone();
+    let silent_active = match silent_mode.as_str() {
+        "privileged" => {
+            usb_on
+                && proxy_running
+                && adbd::listening(cfg.adbd_port)
+                && backend_port > 0
+                && adbd::listening(backend_port)
+        }
+        "all" => usb_on && secure_override,
+        _ => false,
+    };
 
     let prefs_value = if backend.is_some() {
         localapi::prefs(&sock, 600).ok()
@@ -409,15 +438,24 @@ pub fn collect() -> Value {
     if enabled && wanted && matches!(backend.as_deref(), Some("NeedsLogin") | Some("NeedsMachineAuth")) && !helper_installed {
         diag("auth-helper-missing", "warning", "未安装登录助手，无法自动恢复登录");
     }
-    if cfg.adbd_keep && !adbd_listening {
+    if usb_on && cfg.adbd_keep && !adbd_listening {
         diag(
             "adbd-not-listening",
             "warning",
             &format!("已开启维持 ADB 调试，但端口 {} 尚未监听（守护会自动重试）", cfg.adbd_port),
         );
     }
-    if !cfg.adbd_keep && adbd_listening {
+    if usb_on && !cfg.adbd_keep && adbd_listening {
         diag("adbd-listening-external", "info", &format!("adbd 正在 TCP 端口 {} 监听（非本模块维持）", cfg.adbd_port));
+    }
+    if usb_on && silent_mode != "off" && !silent_active {
+        let label = if silent_mode == "privileged" { "仅特权（Tailscale）" } else { "一律允许" };
+        let extra = if policy_error.is_empty() { String::new() } else { format!("：{policy_error}") };
+        diag(
+            "adb-silent-not-ready",
+            "warning",
+            &format!("静默调试（{label}）尚未生效，请稍候或查看诊断{extra}"),
+        );
     }
     let engine_info = engine::status_json();
     if let Some(err) = engine_info.get("error").and_then(Value::as_str) {
@@ -489,12 +527,22 @@ pub fn collect() -> Value {
         "adbd": {
             "enabled": cfg.adbd_keep,
             "port": cfg.adbd_port,
-            "listening": adbd_listening,
+            "listening": usb_on && adbd_listening,
             "state": adbd_state,
             "pid": adbd_pid,
             "ipv4": ipv4,
             "connectCommand": adbd_connect_command(ipv4.as_deref(), cfg.adbd_port),
             "lastError": adbd_error,
+            "usbDebugging": usb_debugging,
+            "silent": silent_mode,
+            "silentActive": silent_active,
+            "proxyRunning": proxy_running,
+            "backendPort": backend_port,
+            "secureOverride": secure_override,
+            "autoAuthorized": auto_authorized,
+            "lastAutoHost": last_auto_host,
+            "lastAutoAt": last_auto_at,
+            "policyError": policy_error,
         },
         "runtime": {
             "nextdPid": nextd_pid,
@@ -582,7 +630,10 @@ pub fn diagnostics_report() -> String {
     out.push_str(&format!("配置: mode={} lan={} tun={} web={} auto_auth={}\n", cfg.mode, cfg.lan_mode, cfg.tun_name, cfg.web_listen, cfg.auto_auth));
     out.push_str(&format!("自动登录: {}\n", status["auth"]));
     out.push_str(&format!(
-        "ADB 调试: enabled={} port={} listening={} state={} pid={}\n",
+        "ADB 调试: usb={} silent={} active={} enabled={} port={} listening={} state={} pid={}\n",
+        status["adbd"]["usbDebugging"],
+        status["adbd"]["silent"],
+        status["adbd"]["silentActive"],
         status["adbd"]["enabled"],
         status["adbd"]["port"],
         status["adbd"]["listening"],

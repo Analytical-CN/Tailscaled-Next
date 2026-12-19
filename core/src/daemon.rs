@@ -47,6 +47,14 @@ fn log_error(msg: &str) {
     log_line("ERROR", msg);
 }
 
+fn silent_label(mode: &str) -> &'static str {
+    match mode {
+        "privileged" => "仅特权（Tailscale）",
+        "all" => "一律允许",
+        _ => "关闭",
+    }
+}
+
 fn append_component_log(file: &str, line: &str) {
     static LOCK: Mutex<()> = Mutex::new(());
     let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -280,6 +288,15 @@ struct Daemon {
     adbd_backoff_secs: u64,
     adbd_last_apply_at: u64,
     adbd_pid: i32,
+    adb_usb_cache: Option<bool>,
+    adb_secure_state: Option<bool>,
+    adb_proxy: Option<Child>,
+    adb_proxy_pid: i32,
+    adb_proxy_port: u16,
+    adb_proxy_backend: u16,
+    adb_proxy_backoff_secs: u64,
+    adb_proxy_next_restart_at: u64,
+    adb_policy_error: String,
 }
 
 impl Daemon {
@@ -297,6 +314,14 @@ impl Daemon {
                 "state": self.adbd_state,
                 "lastError": self.adbd_last_error,
                 "pid": self.adbd_pid,
+            },
+            "adbPolicy": {
+                "silent": self.cfg.adb_silent,
+                "proxyPid": self.adb_proxy_pid,
+                "proxyPort": self.adb_proxy_port,
+                "backendPort": self.adb_proxy_backend,
+                "secureOverride": self.adb_secure_state == Some(true),
+                "lastError": self.adb_policy_error,
             },
             "auth": self.auth.to_json(),
         });
@@ -1210,6 +1235,93 @@ impl Daemon {
                 self.write_runtime();
                 json!({"ok": true, "message": if on { "已开启自动恢复登录" } else { "已关闭自动恢复登录" }})
             }
+            "adb-usb-on" | "adb-usb-off" => {
+                let on = cmd == "adb-usb-on";
+                match adbd::set_usb_enabled(on) {
+                    Ok(()) => {
+                        self.adb_usb_cache = Some(on);
+                        self.adb_policy_error.clear();
+                        self.adbd_last_error.clear();
+                        self.adbd_backoff_secs = 2;
+                        self.adbd_last_apply_at = 0;
+                        self.adbd_next_check_at = 0;
+                        self.adb_proxy_next_restart_at = 0;
+                        self.adb_proxy_backoff_secs = 1;
+                        self.adbd_state = if on {
+                            if self.cfg.adbd_keep || self.cfg.adb_silent != "off" {
+                                "starting".into()
+                            } else {
+                                "off".into()
+                            }
+                        } else {
+                            "off".into()
+                        };
+                        self.next_health_at = util::now_secs();
+                        self.write_runtime();
+                        let msg = if on {
+                            format!("已开启 USB 调试（系统 adb_enabled=1），正在应用 ADB 策略（静默模式：{}）", silent_label(&self.cfg.adb_silent))
+                        } else {
+                            "已关闭 USB 调试（系统 adb_enabled=0）：adbd 已停止，USB/无线/尾网 ADB 连接均已断开；可在本机面板重新开启".to_string()
+                        };
+                        json!({"ok": true, "message": msg})
+                    }
+                    Err(e) => json!({"ok": false, "message": e}),
+                }
+            }
+            "adb-silent" => {
+                let raw = value.get("arg").and_then(Value::as_str).unwrap_or("");
+                let mode = match config::parse_adb_silent(raw) {
+                    Ok(m) => m,
+                    Err(e) => return json!({"ok": false, "message": e}),
+                };
+                if mode == "privileged" && !self.cfg.adbd_keep {
+                    if let Err(e) = config::save_adbd_keep(true) {
+                        return json!({"ok": false, "message": e});
+                    }
+                    self.cfg.adbd_keep = true;
+                }
+                if let Err(e) = config::save_adb_silent(&mode) {
+                    return json!({"ok": false, "message": e});
+                }
+                self.cfg.adb_silent = mode.clone();
+                if let Some(live) = adbd::usb_enabled() {
+                    self.adb_usb_cache = Some(live);
+                }
+                self.adbd_last_error.clear();
+                self.adb_policy_error.clear();
+                self.adbd_last_apply_at = 0;
+                self.adbd_backoff_secs = 2;
+                self.adbd_next_check_at = 0;
+                self.adb_proxy_next_restart_at = 0;
+                self.adb_proxy_backoff_secs = 1;
+                self.adbd_state = if self.adb_usb_cache == Some(false) {
+                    "off".into()
+                } else if mode == "off" && !self.cfg.adbd_keep {
+                    "off".into()
+                } else {
+                    "starting".into()
+                };
+                self.next_health_at = util::now_secs();
+                self.write_runtime();
+                let usb_on = self.adb_usb_cache.unwrap_or(false);
+                let msg = if !usb_on {
+                    format!(
+                        "静默调试已保存为 {}，但 USB 调试总开关当前关闭，开启 USB 调试后生效",
+                        silent_label(&mode)
+                    )
+                } else if mode == "privileged" {
+                    format!(
+                        "已开启仅特权静默调试：仅经本模块 Tailscale 地址进入的 ADB 免弹窗（模块代理端口 {}，adbd 内部端口 {}）；USB/局域网连接仍需系统确认",
+                        self.cfg.adbd_port,
+                        adbd::proxy_backend_port(self.cfg.adbd_port)
+                    )
+                } else if mode == "all" {
+                    "已开启一律允许：将关闭 adbd 认证（ro.adb.secure=0），任意公钥免弹窗；仅建议临时使用".into()
+                } else {
+                    "已关闭静默调试，恢复系统 RSA 授权弹窗".into()
+                };
+                json!({"ok": true, "message": msg, "adbSilent": mode})
+            }
             "adbd-on" => {
                 if let Err(e) = config::save_adbd_keep(true) {
                     return json!({"ok": false, "message": e});
@@ -1230,6 +1342,9 @@ impl Daemon {
                 })
             }
             "adbd-off" => {
+                if self.cfg.adb_silent == "privileged" {
+                    return json!({"ok": false, "message": "仅特权静默调试依赖维持 ADB 调试（TCP 监听）；请先把静默调试切回“关闭”再关闭维持 ADB 调试"});
+                }
                 if let Err(e) = config::save_adbd_keep(false) {
                     return json!({"ok": false, "message": e});
                 }
@@ -1272,9 +1387,16 @@ impl Daemon {
                         self.adbd_backoff_secs = 2;
                     }
                     self.adbd_next_check_at = 0;
+                    self.adb_proxy_next_restart_at = 0;
+                    self.adb_proxy_backoff_secs = 1;
                     self.next_health_at = now;
                     self.write_runtime();
-                    json!({"ok": true, "message": format!("已保存 ADB 端口 {}，正在应用", port), "adbdPort": port})
+                    let note = if self.cfg.adb_silent == "privileged" {
+                        format!("（仅特权静默的内部端口将改为 {}）", adbd::proxy_backend_port(port))
+                    } else {
+                        String::new()
+                    };
+                    json!({"ok": true, "message": format!("已保存 ADB 端口 {}{}，正在应用", port, note), "adbdPort": port})
                 } else {
                     json!({"ok": true, "message": format!("已保存 ADB 端口 {}（开启“维持 ADB 调试”后生效）", port), "adbdPort": port})
                 }
@@ -1355,124 +1477,367 @@ impl Daemon {
         let _ = writer.flush();
     }
 
-    /// Keep adbd listening on the configured TCP port when enabled.
-    /// States: off -> starting (apply + settle) -> ok, failures retry 2..60 s.
-    /// `stopping` is the one-shot disable path (clears the property + restarts
-    /// adbd), then settles back to `off`.
-    fn adbd_tick(&mut self, now: u64) {
-        if !self.cfg.adbd_keep {
-            if self.adbd_state == "stopping" {
-                let listening = adbd::listening(self.cfg.adbd_port);
-                if !listening && self.adbd_last_apply_at > 0 {
-                    self.adbd_state = "off".into();
-                    self.adbd_last_error.clear();
-                    self.adbd_next_check_at = 0;
-                    self.adbd_backoff_secs = 2;
-                    self.adbd_pid = 0;
-                    log_info(&format!("adbd tcp listener stopped (port {})", self.cfg.adbd_port));
-                    self.write_runtime();
-                    return;
-                }
-                if listening && self.adbd_last_apply_at > 0 && now < self.adbd_last_apply_at.saturating_add(4) {
-                    self.adbd_next_check_at = now + 2;
-                    return;
-                }
-                if self.adbd_next_check_at > now {
-                    return;
-                }
-                match adbd::stop_tcp() {
-                    Ok(()) => {
-                        self.adbd_last_apply_at = now;
-                        self.adbd_next_check_at = now + 2;
-                        if !adbd::listening(self.cfg.adbd_port) {
-                            self.adbd_state = "off".into();
-                            self.adbd_last_error.clear();
-                            self.adbd_next_check_at = 0;
-                            self.adbd_backoff_secs = 2;
-                            self.adbd_pid = 0;
-                            log_info(&format!("adbd tcp listener stopped (port {})", self.cfg.adbd_port));
-                        }
-                    }
-                    Err(e) => {
-                        let err = util::redact_line(&e);
-                        self.adbd_backoff_secs = (self.adbd_backoff_secs * 2).clamp(2, 60);
-                        self.adbd_last_error = err.clone();
-                        self.adbd_next_check_at = now + self.adbd_backoff_secs;
-                        log_error(&format!("adbd stop failed: {err} (retry in {}s)", self.adbd_backoff_secs));
-                    }
-                }
-                self.write_runtime();
-                return;
-            }
-            if self.adbd_state != "off" {
-                self.adbd_state = "off".into();
-                self.adbd_last_error.clear();
-                self.adbd_next_check_at = 0;
-                self.adbd_backoff_secs = 2;
-                self.adbd_pid = 0;
-                self.write_runtime();
-            }
-            return;
+    fn stop_adb_proxy(&mut self) -> bool {
+        let had = self.adb_proxy.is_some();
+        if let Some(mut c) = self.adb_proxy.take() {
+            stop_child(&mut c, 800);
         }
+        self.adb_proxy_pid = 0;
+        self.adb_proxy_port = 0;
+        self.adb_proxy_backend = 0;
+        had
+    }
+
+    fn spawn_adb_proxy(&mut self, listen: u16, backend: u16) -> Result<(), String> {
+        self.stop_adb_proxy();
+        let exe = std::env::current_exe().map_err(|e| format!("定位 nextd 可执行文件失败：{e}"))?;
+        let args = vec!["_adb-proxy".to_string(), listen.to_string(), backend.to_string()];
+        let mut cmd = escaped_command(&exe, &args, &[]);
+        cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        unsafe {
+            cmd.pre_exec(|| {
+                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM as libc::c_ulong);
+                if libc::getppid() == 1 {
+                    libc::_exit(0);
+                }
+                Ok(())
+            });
+        }
+        let child = cmd.spawn().map_err(|e| format!("启动静默 ADB 代理失败：{e}"))?;
+        self.adb_proxy_pid = child.id() as i32;
+        self.adb_proxy = Some(child);
+        self.adb_proxy_port = listen;
+        self.adb_proxy_backend = backend;
+        for _ in 0..40 {
+            if health::tcp_listening_any(listen) {
+                return Ok(());
+            }
+            if let Some(c) = self.adb_proxy.as_mut() {
+                if let Ok(Some(_)) = c.try_wait() {
+                    self.adb_proxy = None;
+                    self.adb_proxy_pid = 0;
+                    self.adb_proxy_port = 0;
+                    self.adb_proxy_backend = 0;
+                    return Err("静默 ADB 代理启动后立即退出".into());
+                }
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        self.stop_adb_proxy();
+        Err(format!("静默 ADB 代理未在端口 {listen} 监听"))
+    }
+
+    /// Apply/restore the global `ro.adb.secure` override. Returns whether adbd
+    /// needs a restart for the new value to take effect.
+    fn adb_apply_secure(&mut self, want_insecure: bool) -> Result<bool, String> {
+        if want_insecure {
+            if self.adb_secure_state == Some(true) {
+                return Ok(false);
+            }
+            let cur = adbd::secure_prop().unwrap_or_else(|| "1".into());
+            let orig_path = paths::cfg_dir().join("adb-secure-orig");
+            if !orig_path.exists() {
+                let orig = if cur == "0" { "1".to_string() } else { cur.clone() };
+                adbd::save_secure_orig(&orig)?;
+            }
+            if cur != "0" {
+                adbd::set_secure_prop("0")?;
+            }
+            self.adb_secure_state = Some(true);
+            Ok(cur != "0")
+        } else {
+            if self.adb_secure_state == Some(false) {
+                return Ok(false);
+            }
+            let orig = adbd::load_secure_orig();
+            let cur = adbd::secure_prop().unwrap_or_default();
+            let changed = cur == "0";
+            if changed {
+                adbd::set_secure_prop(&orig)?;
+            }
+            self.adb_secure_state = Some(false);
+            Ok(changed)
+        }
+    }
+
+    fn adb_suspend_cleanup(&mut self) {
+        if self.adb_proxy.is_some() {
+            self.stop_adb_proxy();
+        }
+        let mut restart = false;
+        if self.adb_secure_state != Some(false) {
+            match self.adb_apply_secure(false) {
+                Ok(changed) => restart = changed,
+                Err(e) => log_error(&format!("restore ro.adb.secure failed: {e}")),
+            }
+        }
+        if restart && util::pid_of_comm("adbd").is_some() {
+            if let Err(e) = adbd::restart_adbd() {
+                log_error(&format!("restart adbd after restoring auth failed: {e}"));
+            }
+        }
+        self.adb_policy_error.clear();
+        self.adb_proxy_next_restart_at = 0;
+        self.adbd_state = "off".into();
+        self.adbd_last_error.clear();
+        self.adbd_pid = 0;
+        self.write_runtime();
+    }
+
+    /// Reconcile the ADB master switch, three-state silent policy and TCP
+    /// maintenance. Called from tick(); commands reset `adbd_next_check_at`.
+    fn adbd_tick(&mut self, now: u64) {
         if self.adbd_next_check_at > now {
             return;
         }
-        if adbd::listening(self.cfg.adbd_port) {
-            let mut dirty = false;
-            if self.adbd_state != "ok" {
-                log_info(&format!("adbd listening on tcp port {} (maintained)", self.cfg.adbd_port));
-                self.adbd_state = "ok".into();
-                self.adbd_last_error.clear();
-                self.adbd_backoff_secs = 2;
-                dirty = true;
+        let mut adbd_pid = util::pid_of_comm("adbd").unwrap_or(0);
+        let mut usb = self.adb_usb_cache;
+        if usb.is_none() {
+            usb = adbd::usb_enabled();
+            if usb.is_some() {
+                self.adb_usb_cache = usb;
             }
-            let pid = util::pid_of_comm("adbd").unwrap_or(0);
-            if pid != self.adbd_pid {
-                self.adbd_pid = pid;
-                dirty = true;
-            }
-            if dirty {
-                self.write_runtime();
-            }
-            self.adbd_next_check_at = now + 10;
-            return;
         }
-        if self.adbd_state == "starting" && self.adbd_last_apply_at > 0 {
-            if now < self.adbd_last_apply_at.saturating_add(4) {
-                self.adbd_next_check_at = now + 2;
-                return;
+        if usb == Some(false) && adbd_pid != 0 {
+            if let Some(live) = adbd::usb_enabled() {
+                if live {
+                    usb = Some(true);
+                    self.adb_usb_cache = Some(true);
+                }
             }
-            let err = format!("adbd 未在端口 {} 监听", self.cfg.adbd_port);
-            self.adbd_backoff_secs = (self.adbd_backoff_secs * 2).clamp(2, 60);
-            self.adbd_state = "failed".into();
-            self.adbd_last_error = err.clone();
-            self.adbd_next_check_at = now + self.adbd_backoff_secs;
-            log_error(&format!("adbd keep failed: {err} (retry in {}s)", self.adbd_backoff_secs));
-            self.write_runtime();
-            return;
-        }
-        let prev = self.adbd_state.clone();
-        match adbd::apply(self.cfg.adbd_port) {
-            Ok(()) => {
-                self.adbd_state = "starting".into();
-                self.adbd_last_error.clear();
-                self.adbd_last_apply_at = now;
-                self.adbd_next_check_at = now + 2;
-                self.adbd_pid = util::pid_of_comm("adbd").unwrap_or(0);
-                log_info(&format!("adbd apply requested on tcp port {}", self.cfg.adbd_port));
-            }
-            Err(e) => {
-                let err = util::redact_line(&e);
-                self.adbd_backoff_secs = (self.adbd_backoff_secs * 2).clamp(2, 60);
-                self.adbd_state = "failed".into();
-                self.adbd_last_error = err.clone();
-                self.adbd_next_check_at = now + self.adbd_backoff_secs;
-                if prev != "failed" {
-                    log_error(&format!("adbd keep failed: {err} (retry in {}s)", self.adbd_backoff_secs));
+        } else if usb == Some(true) && adbd_pid == 0 {
+            if let Some(live) = adbd::usb_enabled() {
+                if !live {
+                    usb = Some(false);
+                    self.adb_usb_cache = Some(false);
                 }
             }
         }
-        self.write_runtime();
+        let Some(usb_on) = usb else {
+            self.adbd_next_check_at = now + 5;
+            return;
+        };
+        let silent = self.cfg.adb_silent.clone();
+        let want_proxy = usb_on && silent == "privileged";
+        let want_secure_zero = usb_on && silent == "all";
+        let backend = if want_proxy { adbd::proxy_backend_port(self.cfg.adbd_port) } else { 0 };
+        let want_tcp: Option<u16> = if !usb_on {
+            None
+        } else if silent == "privileged" {
+            Some(backend)
+        } else if self.cfg.adbd_keep {
+            Some(self.cfg.adbd_port)
+        } else {
+            None
+        };
+
+        if !usb_on {
+            let mut changed = false;
+            if self.adb_proxy.is_some() {
+                self.stop_adb_proxy();
+                changed = true;
+            }
+            if self.adb_secure_state != Some(false) {
+                match self.adb_apply_secure(false) {
+                    Ok(_) => changed = true,
+                    Err(e) => {
+                        self.adb_policy_error = util::redact_line(&e);
+                        log_error(&format!("restore ro.adb.secure failed: {e}"));
+                        self.adbd_next_check_at = now + 5;
+                        self.write_runtime();
+                        return;
+                    }
+                }
+            }
+            adbd_pid = util::pid_of_comm("adbd").unwrap_or(0);
+            if self.adbd_pid != 0 || adbd_pid != 0 || self.adbd_state != "off" {
+                let _ = adbd::stop_adbd_raw();
+                changed = true;
+            }
+            if changed || self.adbd_state != "off" {
+                self.adbd_state = "off".into();
+                self.adbd_last_error.clear();
+                self.adb_policy_error.clear();
+                self.adbd_pid = 0;
+                self.adbd_last_apply_at = 0;
+                self.adbd_next_check_at = now + if self.cfg.adbd_keep || silent != "off" { 2 } else { 10 };
+                self.write_runtime();
+            } else {
+                self.adbd_next_check_at = now + if self.cfg.adbd_keep || silent != "off" { 2 } else { 10 };
+            }
+            return;
+        }
+
+        if silent == "privileged" && !self.cfg.adbd_keep {
+            if config::save_adbd_keep(true).is_ok() {
+                self.cfg.adbd_keep = true;
+            }
+        }
+        if !want_proxy && self.adb_proxy.is_some() {
+            self.stop_adb_proxy();
+        }
+        if want_proxy
+            && self.adb_proxy.is_some()
+            && (self.adb_proxy_port != self.cfg.adbd_port || self.adb_proxy_backend != backend)
+        {
+            self.stop_adb_proxy();
+        }
+
+        let need_restart = match self.adb_apply_secure(want_secure_zero) {
+            Ok(changed) => changed,
+            Err(e) => {
+                let msg = util::redact_line(&e);
+                self.adb_policy_error = msg.clone();
+                self.adbd_last_error = msg.clone();
+                self.adbd_state = "failed".into();
+                self.adbd_backoff_secs = (self.adbd_backoff_secs * 2).clamp(2, 60);
+                self.adbd_next_check_at = now + self.adbd_backoff_secs;
+                log_error(&format!("adb secure policy failed: {msg}"));
+                self.write_runtime();
+                return;
+            }
+        };
+
+        if let Some(port) = want_tcp {
+            let alive = util::pid_of_comm("adbd").unwrap_or(0);
+            let listening = adbd::listening(port);
+            if listening && alive != 0 && !need_restart {
+                if want_proxy {
+                    let proxy_ok = self.adb_proxy.is_some()
+                        && self.adb_proxy_pid > 0
+                        && util::pid_alive(self.adb_proxy_pid)
+                        && self.adb_proxy_port == self.cfg.adbd_port
+                        && self.adb_proxy_backend == backend
+                        && adbd::listening(self.cfg.adbd_port);
+                    if !proxy_ok {
+                        if self.adb_proxy.is_some() {
+                            self.stop_adb_proxy();
+                        }
+                        if now < self.adb_proxy_next_restart_at {
+                            self.adbd_next_check_at = now + 1;
+                            self.write_runtime();
+                            return;
+                        }
+                        match self.spawn_adb_proxy(self.cfg.adbd_port, backend) {
+                            Ok(()) => {
+                                self.adb_proxy_backoff_secs = 1;
+                                self.adb_proxy_next_restart_at = 0;
+                                self.adb_policy_error.clear();
+                                self.adbd_last_error.clear();
+                                self.adbd_state = "ok".into();
+                                self.adbd_pid = alive;
+                                self.adbd_next_check_at = now + 10;
+                            }
+                            Err(e) => {
+                                let msg = util::redact_line(&e);
+                                self.stop_adb_proxy();
+                                self.adb_policy_error = msg.clone();
+                                self.adbd_last_error = msg.clone();
+                                self.adbd_state = "failed".into();
+                                self.adb_proxy_backoff_secs = (self.adb_proxy_backoff_secs * 2).clamp(1, 60);
+                                self.adb_proxy_next_restart_at = now + self.adb_proxy_backoff_secs;
+                                self.adbd_next_check_at = now + 1;
+                                log_error(&format!("adb silent proxy failed: {msg}"));
+                            }
+                        }
+                    } else {
+                        self.adb_policy_error.clear();
+                        self.adbd_last_error.clear();
+                        self.adbd_state = "ok".into();
+                        self.adbd_pid = alive;
+                        self.adbd_next_check_at = now + 10;
+                    }
+                } else {
+                    self.adb_policy_error.clear();
+                    self.adbd_last_error.clear();
+                    self.adbd_state = "ok".into();
+                    self.adbd_pid = alive;
+                    self.adbd_next_check_at = now + 10;
+                }
+                self.write_runtime();
+                return;
+            }
+            if self.adbd_state == "starting" && self.adbd_last_apply_at > 0 && !need_restart && alive != 0 {
+                if now < self.adbd_last_apply_at.saturating_add(4) {
+                    self.adbd_next_check_at = now + 1;
+                    return;
+                }
+                let err = format!("adbd 未在端口 {port} 监听");
+                self.adbd_backoff_secs = (self.adbd_backoff_secs * 2).clamp(2, 60);
+                self.adbd_state = "failed".into();
+                self.adbd_last_error = err.clone();
+                self.adb_policy_error = err.clone();
+                self.adbd_next_check_at = now + self.adbd_backoff_secs;
+                log_error(&format!("adbd policy failed: {err} (retry in {}s)", self.adbd_backoff_secs));
+                self.write_runtime();
+                return;
+            }
+            if self.adb_proxy.is_some() {
+                self.stop_adb_proxy();
+            }
+            let prev = self.adbd_state.clone();
+            match adbd::apply(port) {
+                Ok(()) => {
+                    self.adbd_state = "starting".into();
+                    self.adbd_last_error.clear();
+                    self.adb_policy_error.clear();
+                    self.adbd_last_apply_at = now;
+                    self.adbd_next_check_at = now + 1;
+                    self.adbd_pid = util::pid_of_comm("adbd").unwrap_or(0);
+                    log_info(&format!("adbd policy apply requested on tcp port {port}"));
+                }
+                Err(e) => {
+                    let msg = util::redact_line(&e);
+                    self.adbd_backoff_secs = (self.adbd_backoff_secs * 2).clamp(2, 60);
+                    self.adbd_state = "failed".into();
+                    self.adbd_last_error = msg.clone();
+                    self.adb_policy_error = msg.clone();
+                    self.adbd_next_check_at = now + self.adbd_backoff_secs;
+                    if prev != "failed" {
+                        log_error(&format!("adbd policy apply failed: {msg} (retry in {}s)", self.adbd_backoff_secs));
+                    }
+                }
+            }
+            self.write_runtime();
+            return;
+        }
+
+        // No TCP listener desired (USB-only or allow-all with keep off).
+        let alive = util::pid_of_comm("adbd").unwrap_or(0);
+        let leave_tcp = self.adbd_state != "off";
+        if need_restart || leave_tcp || alive == 0 {
+            if leave_tcp {
+                let _ = adbd::set_prop("service.adb.tcp.port", "");
+            }
+            match adbd::restart_adbd() {
+                Ok(()) => {
+                    self.adbd_state = "off".into();
+                    self.adbd_last_error.clear();
+                    self.adb_policy_error.clear();
+                    self.adbd_pid = util::pid_of_comm("adbd").unwrap_or(0);
+                    self.adbd_next_check_at = now + 10;
+                }
+                Err(e) => {
+                    let msg = util::redact_line(&e);
+                    self.adbd_backoff_secs = (self.adbd_backoff_secs * 2).clamp(2, 60);
+                    self.adbd_state = "failed".into();
+                    self.adbd_last_error = msg.clone();
+                    self.adb_policy_error = msg.clone();
+                    self.adbd_next_check_at = now + self.adbd_backoff_secs;
+                    log_error(&format!("adbd restart failed: {msg}"));
+                }
+            }
+            self.write_runtime();
+            return;
+        }
+        if self.adbd_state != "off" || self.adbd_pid != alive {
+            self.adbd_state = "off".into();
+            self.adbd_pid = alive;
+            self.adbd_last_error.clear();
+            self.adb_policy_error.clear();
+            self.write_runtime();
+        }
+        self.adbd_next_check_at = now + 10;
     }
 
     fn check_children(&mut self) {
@@ -1506,6 +1871,22 @@ impl Daemon {
                 self.tun_backoff_secs = (self.tun_backoff_secs * 2).clamp(1, 60);
             }
         }
+        if let Some(child) = self.adb_proxy.as_mut() {
+            if let Ok(Some(st)) = child.try_wait() {
+                log_error(&format!("adb silent proxy exited unexpectedly ({st})"));
+                self.adb_proxy = None;
+                self.adb_proxy_pid = 0;
+                self.adb_proxy_port = 0;
+                self.adb_proxy_backend = 0;
+                self.adb_policy_error = format!("静默 ADB 代理已退出（{st}）");
+                self.adbd_state = "failed".into();
+                self.adb_proxy_next_restart_at = now + self.adb_proxy_backoff_secs.max(1);
+                self.adb_proxy_backoff_secs = (self.adb_proxy_backoff_secs * 2).clamp(1, 60);
+                self.adbd_next_check_at = 0;
+                self.next_health_at = now;
+                self.write_runtime();
+            }
+        }
     }
 
     fn tick(&mut self) {
@@ -1530,6 +1911,9 @@ impl Daemon {
                 self.lifecycle = "disabled".into();
                 self.write_runtime();
             }
+            if self.adb_proxy.is_some() || self.adb_secure_state != Some(false) {
+                self.adb_suspend_cleanup();
+            }
             self.next_health_at = now + 5;
             return;
         }
@@ -1538,6 +1922,9 @@ impl Daemon {
                 self.stop_all_components();
                 self.lifecycle = "stopped".into();
                 self.write_runtime();
+            }
+            if self.adb_proxy.is_some() || self.adb_secure_state != Some(false) {
+                self.adb_suspend_cleanup();
             }
             self.next_health_at = now + 5;
             return;
@@ -1715,6 +2102,7 @@ impl Daemon {
             }
         }
         self.stop_all_components();
+        self.adb_suspend_cleanup();
         let _ = fs::remove_file(paths::control_sock());
         let _ = fs::remove_file(paths::nextd_pid_file());
     }
@@ -1824,6 +2212,15 @@ pub fn run(boot: bool) -> i32 {
         adbd_backoff_secs: 2,
         adbd_last_apply_at: 0,
         adbd_pid: 0,
+        adb_usb_cache: None,
+        adb_secure_state: None,
+        adb_proxy: None,
+        adb_proxy_pid: 0,
+        adb_proxy_port: 0,
+        adb_proxy_backend: 0,
+        adb_proxy_backoff_secs: 1,
+        adb_proxy_next_restart_at: 0,
+        adb_policy_error: String::new(),
     };
     if boot && enabled {
         d.set_wanted(true);
@@ -1945,7 +2342,8 @@ pub fn cli_command(cmd: &str, extra: Option<&str>) -> i32 {
         "restart" | "start" | "stop" | "enable" | "disable" | "toggle" | "lan-auto" | "lan-local" | "lan-tailscale" => (40_000, false),
         "web-ensure" | "web-restart" => (15_000, true),
         "auth-url" => (15_000, true),
-        "auth-open" | "auth-retry" | "auto-auth-on" | "auto-auth-off" | "adbd-on" | "adbd-off" | "adbd-port" | "migrate-state" | "shutdown" | "ping" => (20_000, false),
+        "auth-open" | "auth-retry" | "auto-auth-on" | "auto-auth-off" | "adbd-on" | "adbd-off" | "adbd-port"
+        | "adb-usb-on" | "adb-usb-off" | "adb-silent" | "migrate-state" | "shutdown" | "ping" => (20_000, false),
         _ => {
             eprintln!("未知命令：{cmd}");
             return 2;

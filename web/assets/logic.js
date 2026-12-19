@@ -18,6 +18,9 @@ export const COMMANDS = {
   "adbd-on": `${NEXTD} adbd-on`,
   "adbd-off": `${NEXTD} adbd-off`,
   "adbd-port": `${NEXTD} adbd-port`,
+  "adb-usb-on": `${NEXTD} adb-usb-on`,
+  "adb-usb-off": `${NEXTD} adb-usb-off`,
+  "adb-silent": `${NEXTD} adb-silent`,
   "lan-auto": `${NEXTD} lan-auto`,
   "lan-local": `${NEXTD} lan-local`,
   "lan-tailscale": `${NEXTD} lan-tailscale`,
@@ -162,8 +165,12 @@ export function formatTime(epochSecs) {
 
 export function adbdSummary(status) {
   const a = status?.adbd || {};
+  if (a.usbDebugging === false) return { text: "USB 调试已关闭", tone: "idle" };
   if (a.enabled !== true) return { text: "未开启", tone: "idle" };
-  if (a.listening === true) return { text: `监听中 :${a.port ?? ""}`, tone: "ok" };
+  if (a.listening === true) {
+    if (a.silent === "privileged" && a.silentActive === true) return { text: `仅特权 :${a.port ?? ""}`, tone: "ok" };
+    return { text: `监听中 :${a.port ?? ""}`, tone: "ok" };
+  }
   if (a.state === "failed") return { text: "恢复失败", tone: "bad" };
   if (a.state === "stopping") return { text: "正在停止…", tone: "warn" };
   return { text: "正在启动…", tone: "warn" };
@@ -171,6 +178,7 @@ export function adbdSummary(status) {
 
 export function adbdConnectCommand(status) {
   const a = status?.adbd || {};
+  if (a.usbDebugging === false) return "";
   if (a.enabled !== true) return "";
   const ip = status?.ipv4 || a.ipv4 || "";
   const port = a.port || 5354;
@@ -184,4 +192,44 @@ export function adbdPortCommand(raw) {
   const n = Number(s);
   if (!Number.isInteger(n) || n < 1024 || n > 65535) throw new Error("端口需为 1024–65535 的数字");
   return `${COMMANDS["adbd-port"]} ${n}`;
+}
+
+export function adbSilentLabel(mode) {
+  if (mode === "privileged") return "仅特权（Tailscale）";
+  if (mode === "all") return "一律允许";
+  return "关闭";
+}
+
+export function adbSilentDescription(mode) {
+  if (mode === "privileged") {
+    return "仅特权：只对经本模块 Tailscale 地址进入的 ADB 连接自动授权免弹窗（模块代理为这些密钥写入授权）；USB 与局域网连接仍弹窗确认。会自动开启维持 ADB 调试。";
+  }
+  if (mode === "all") {
+    return "一律允许：关闭 adbd 密钥认证（ro.adb.secure=0），任意公钥连接 USB 或网络都免弹窗。安全风险最高，仅建议临时使用。";
+  }
+  return "关闭：沿用系统 RSA 确认弹窗；只有已授权或点过“始终允许”的电脑可以连接。";
+}
+
+export function adbSilentHint(status) {
+  const a = status?.adbd || {};
+  const mode = a.silent === "privileged" || a.silent === "all" ? a.silent : "off";
+  if (a.usbDebugging === false) {
+    return mode === "off" ? "USB 调试总开关已关闭。" : `USB 调试总开关已关闭；${adbSilentLabel(mode)} 将在重新开启 USB 调试后生效。`;
+  }
+  if (mode === "off") return "关闭：新 ADB 设备沿用系统 RSA 弹窗确认。";
+  if (a.silentActive !== true) {
+    if (a.policyError) return `静默调试未生效：${a.policyError}（守护会自动重试）。`;
+    return `正在应用${adbSilentLabel(mode)}静默调试…`;
+  }
+  if (mode === "privileged") {
+    const n = Number(a.autoAuthorized || 0);
+    const host = a.lastAutoHost ? `，最近：${a.lastAutoHost}` : "";
+    return `仅特权已生效：仅经本模块 Tailscale 地址进入的 ADB 免弹窗（代理 :${a.port ?? ""} → adbd :${a.backendPort || "?"}）；USB/局域网连接仍需确认。已自动授权 ${n} 个 Tailscale 密钥${host}。`;
+  }
+  return "一律允许已生效：ro.adb.secure=0，任何能连到 USB/网络的设备都免弹窗；用完请切回关闭。";
+}
+
+export function adbSilentCommand(mode) {
+  if (!["off", "privileged", "all"].includes(mode)) throw new Error("无效的静默调试模式");
+  return `${COMMANDS["adb-silent"]} ${mode}`;
 }

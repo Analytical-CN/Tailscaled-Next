@@ -306,3 +306,47 @@
 - 目标条件：Y700 / Android 16 / SukiSU / `tsbench0` 隔离 TUN + 本机 SOCKS5 / 32 MiB 单流 / `performance` 调频 / warm-up 4 MiB。
 - 实际执行：基线 n=16 双向（32/32 bad=0）；扫描 5 档 ×16×2（160/160 bad=0）；修复后 n=24 双向（48/48 bad=0）；pcap 4 次上传（其中修复前长尾 1 次捕获到 205.9 ms 间隙）；simpleperf 下载/上传各 1 次记录（4 s 采样）与 2 s stat。全部符合预期。
 - 失败明细：F2（写线程缺少唤醒）已修并回归；环境侧 `ts-input` 丢包归测试网卡命名（生产名称不受影响），已记入 README。无其它失败。
+
+
+## 15. USB 调试控制与三段式静默授权（2026-12-20 凌晨）
+
+**需求**：WebUI 新增两个独立控制——①「USB 调试」开关＝系统 `adb_enabled`（关闭即停止 adbd，全部 ADB 断开）；②「静默 USB 调试」为**三段式**：`off` / `privileged`（仅经本模块 Tailscale 地址连接的设备免弹窗）/ `all`（任意公钥免认证）。默认 `off`。
+
+**实现要点**：
+- `adb-usb-on/off`：`settings put global adb_enabled 1/0`；关闭时清空 `service.adb.tcp.port` 并 `ctl.stop adbd`；`adbd_tick` 按主开关与静默模式统一计算目标（是否停 adbd / TCP 端口 / 是否代理 / 是否 `ro.adb.secure=0`），`adbdKeep` 在总开关关闭期间暂停。
+- `adb-silent off|privileged|all`：
+  - `privileged`：`nextd _adb-proxy <adbdPort> <内部端口>`（内部默认 5355；若 `adbdPort=5355` 内部用 5356）；adbd 监听内部端口，代理监听对外端口；仅本地地址在 `100.64.0.0/10` 的连接启用握手指纹解析，其余（LAN/其他）原始透传。代理解析 ADB 24 字节包头，在 `AUTH` 且 `arg0=3`（RSAPUBLICKEY）时校验公钥格式（base64 解码长度 524）、去重后追加到 `/data/misc/adb/adb_keys`，**不转发该包**并关闭连接；adbd 每次校验重读 `adb_keys`，标准 adb server 自动重连（~250 ms）后签名通过，不触发框架确认弹窗。代理为守护子进程，`PR_SET_PDEATHSIG` 防孤儿，SIGCHLD 回收，失败 1→60 s 退避重启。
+  - `all`：读取并保存原 `ro.adb.secure` 至 `config/adb-secure-orig`，`resetprop -n ro.adb.secure 0` 后重启 adbd；切回 `off`、总开关关闭、模块禁用/停止或守护退出时恢复并重启 adbd。
+  - 选择 `privileged` 自动开启 `adbdKeep`；`adbd-off` 在 `privileged` 模式下返回拒绝消息，需先切回 `off`。
+- 状态/UI：`status.adbd` 新增 `usbDebugging, silent, silentActive, proxyRunning, backendPort, secureOverride, autoAuthorized, lastAutoHost, lastAutoAt, policyError`；诊断 `adb-silent-not-ready`；WebUI 设置页新增「USB 调试」卡（总开关 + 三段式分段控件 + 危险确认），命令加入 CLI 白名单；`logic.js` 新增纯函数 `adbSilentLabel/Description/Hint/Command`。
+- 边界：不模拟触控/UI、不做 `adb pair`、不读取其他应用密钥；只在 Tailscale 来源连接实际提交公钥时追加；`all` 关闭认证为显式高风险管理操作。
+
+**测试（主机）**：Rust 29/29（新增 `proxy_backend_port`、`adbproxy` Tailscale 网段与公钥格式判定、`adbSilent` 解析与应用断言）；Node 33/33（新增三段式 helper/命令、设置页卡片/按钮/确认文案、代理边界与 `adb_keys` 限定断言）。
+
+**真机验证**（Y700 TB322FC / Android 16 / SukiSU / 尾网 adb `100.115.103.14:5354`，2026-12-20 01:34–01:47）：
+1. **独立代理预演**（在旧守护运行下直接启动新二进制 `_adb-proxy 5356 5354` → 真实 adbd）：新建临时 adb HOME/独立 server port 5043 连接 `100.115.103.14:5356`；首次 `adb connect` 输出 `failed to authenticate`，约 4 s 后 `adb devices` 为 `device`，`adb shell echo silent-ok` 成功；`adb_keys` 2→3 行，代理统计 `autoAuthorized=1`、`lastHost=analytical-cn@…`；清理第 3 行后恢复 2 行，主 adb 连接不受影响。
+2. **`privileged` 上线**：部署新二进制（`nextd md5 19c442ac…`）→ `adb-silent privileged` 返回模式说明；`status`：`usbDebugging=true / silent=privileged / silentActive=true / proxyRunning=true / backendPort=5355 / listening=true / state=ok`，`service.adb.tcp.port=5355`，进程 `nextd _adb-proxy 5354 5355`；再以全新临时 adb 密钥（独立 HOME/port 5043）连 `:5354`：首次打印 `failed to authenticate`，4 s 后 `device`，`shell echo privileged-silent-ok` 成功；`adb_keys` 2→3、`autoAuthorized=1`，随后清理回 2 行。
+3. **`all`**：`adb-silent all` → `silentActive=true / secureOverride=true / proxyRunning=false / backendPort=0`，`getprop ro.adb.secure=0`、`service.adb.tcp.port=5354`、无代理；全新临时密钥（port 5044）`adb connect` **直接** `connected to`、`device`、`echo allow-all-ok` 成功，`adb_keys` 保持 2 行（未写密钥）。
+4. **`off` 恢复**：`adb-silent off` → `silentActive=false / secureOverride=false / proxyRunning=false`，`ro.adb.secure=1`、`port=5354`、adbd 新 PID 监听，代理进程消失。
+5. **总开关关闭/恢复（静默 off）**：使用移入 root cgroup 的一次性脚本（adbd 停止会杀掉其 cgroup 内进程，root cgroup 可存活）在 6 s 后调用 `adb-usb-on`；关闭命令后实测 `en=0`、`adbd` 空、`service.adb.tcp.port` 空；重新开启日志 `en=1`、adbd PID 恢复、`prop=5354`，最终 `verdict=ok / native / Running / 100.115.103.14`、`adbd=ok`。
+6. **总开关关闭/恢复（静默 privileged）**：同上守护脚本；修复后 6 s 观察窗口内 en=0、adbd 空、代理进程消失；恢复后自动回到 `backendPort=5355`、`proxyRunning=true`、`silentActive=true`，`en=1`。最终已切回 `off` 并清理测试密钥/脚本/临时 adb。
+
+**发现并修复的缺陷**：
+- F1：`config::load()` 未把 `settings.adbSilent` 写入 `Config`（`apply_adbd_settings` 漏接），表现为命令保存成功但下一个 tick 回退 `off`。修复：并入 `apply_adbd_settings` 并加单测/断言。
+- F2：`adb-usb-off` 处理器调用同步等待 adbd 停止并在超时时返回 `Err`，导致未更新 `adb_usb_cache`/未触发策略 tick，旧静默代理在总开关关闭期间残留数秒。修复：关闭路径改为非阻塞下发 stop/清端口并直接返回成功；由策略 tick 先停代理再等待/清理 adbd。复测：关闭后总开关关闭阶段代理退出、恢复后重新按模式启动。
+- F3（文档/环境）：`adbKeys` 清理需原地截断以保留 owner/perl；测试使用临时 adb HOME 在 workspace `temp/adbhome`（用完删除）；root 守护测试进程需迁移到 `/sys/fs/cgroup/cgroup.procs` 才能跨 adbd 停止存活。
+
+**限制/未验证**：
+- `privileged` 仅 IPv4 Tailscale 来源（`100.64.0.0/10`）；`MODE=userspace` 下入站尾网 ADB 不可达（同既有特性）；LAN/USB 连接不经自动授权路径；首次 `adb connect` 可能显示一次 `failed to authenticate` 后自动重连成功。
+- `all` 通过 `resetprop` 改 `ro.adb.secure`，若守护被 `kill -9` 不会自动恢复；重启后由守护首个 tick 重新应用（adbd 早期启动到首个 tick 之间可能有短暂窗口）。
+- 未做 UI 真机截图/点击验证（遵守无用户同意不截屏/不模拟触控）；前端通过静态断言、Node 33/33 与设备 webroot 文件 md5 校验确认。
+- `status` 每次实时调用 `settings get global adb_enabled`，实测 `queryMs≈22 ms`（此前 11 ms）。
+
+**证据链**：
+```
+改动：core/src/{adbproxy.rs(新), adbd.rs, config.rs, daemon.rs, paths.rs, main.rs, status.rs}、web/{index.html,assets/{logic.js,app.js,style.css}}、tests/{adbd,webui}.test.mjs、README/CHANGELOG/docs
+测试：cargo test 29/29；node --test 33/33；设备端：mode off/privileged/all 切换状态断言、fresh key 连接（privileged 自动授权 / all 直连）、master off/on 守护脚本（en/adbd/port/proxy 记录）
+证据：/data/local/tmp/usb_cycle.log、run/adb-proxy.json、logs/adb-proxy.log、nextd.log；部署备份 /data/local/tmp/tsnext-backup-r4-20261220.tar.gz；设备 nextd md5 19c442ac7e2697f2d17f5b74625b3d5e
+回滚：git revert 本轮 commit 后重新 build/deploy；或恢复备份 r4 并重启 daemon（旧版 nextd b632b26e）
+副作用：默认新增一次 settings get（status +11 ms）；`all` 会全局关闭 adbd 认证；切换模式/端口重启 adbd 导致现有 ADB 短暂断开
+```

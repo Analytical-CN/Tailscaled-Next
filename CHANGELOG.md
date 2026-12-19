@@ -71,11 +71,22 @@
 - 环境限制与修正：当前 Y700↔主机（100.123.176.30）尾网路径为 DERP `hkg`、RTT 323–459 ms，Y700→荣耀为 DERP `lax`、ping 4.86 s，原生 1 MiB curl 15 s 仅收到 69,996 B，无法做可信端到端吞吐对照；userspace 模式功能性验证通过（`verdict=ok / mode=userspace / userspaceTun.running=true`，经真实 tailscaled SOCKS 的 HTTP ping 200、0.193 s），随后恢复 native。另外发现 Tailscale `ts-input` 链会丢弃从非 `tailscale0` 接口进入的 `100.64.0.0/10` 报文，隔离测试的 `tsbench0` 需临时加 `INPUT -i tsbench0 -j ACCEPT`（测试后删除），生产 `TUN_NAME` 应保持 `tailscale0`。
 - 部署：Y700 已更新 `nextd`（md5 `b632b26e…`），manifest 校验通过；最终状态 `verdict=ok / mode=native / Running / 100.115.103.14`、`adbd=ok`，调频恢复 `schedutil`，测试目录与临时防火墙规则已清理，模块备份 `/data/local/tmp/tsnext-backup-r3-20261220.tar.gz`。
 
+### USB 调试控制与三段式静默授权（2026-12-20 凌晨）
+
+- 新增系统 USB 调试总开关：WebUI「设置 → USB 调试」开关与命令 `adb-usb-on / adb-usb-off`，读写 `Settings.Global.ADB_ENABLED`；关闭时停止 adbd、清空 `service.adb.tcp.port`，USB/无线/尾网 ADB 全部断开，`维持 ADB 调试` 暂停。总开关状态由 `status.adbd.usbDebugging` 实时读取。
+- 新增三段式「静默 USB 调试」：`adb-silent off|privileged|all`（默认 `off`）。
+  - `privileged`（仅特权 / Tailscale）：新增独立子进程 `nextd _adb-proxy <对外端口> <内部端口>`（`core/src/adbproxy.rs`）。模块把 adbd TCP 端口移到内部端口（默认 5355，对外仍为 `adbdPort` 5354），代理只对本地地址属于 Tailscale `100.64.0.0/10` 的连接解析 ADB 握手：遇到 `AUTH(RSAPUBLICKEY)` 时校验 524 字节 Android 公钥格式并追加到 `/data/misc/adb/adb_keys`，随后断开该连接；标准 adb 自动重连（~250 ms）并用同一密钥签名，adbd 每次校验重读 `adb_keys` 后直接放行，无弹窗。USB 与局域网连接走原始透明转发，保持系统 RSA 弹窗。选该模式自动开启「维持 ADB 调试」；该模式下关闭维持会被拒绝。不使用 UI 自动化/模拟点击/配对/读取其他应用密钥。
+  - `all`（一律允许）：`resetprop -n ro.adb.secure 0` 后重启 adbd，任意公钥免认证；记录原始值到 `config/adb-secure-orig`，切回 `off`、总开关关闭、模块停止或守护退出时恢复并重启 adbd。
+- 生命周期与自愈：代理为守护子进程（`PR_SET_PDEATHSIG` 防孤儿），崩溃/退出由 SIGCHLD 回收并按 1→60 s 退避重启；`status.adbd` 增加 `usbDebugging / silent / silentActive / proxyRunning / backendPort / secureOverride / autoAuthorized / lastAutoHost / lastAutoAt / policyError`，新增诊断 `adb-silent-not-ready`；代理统计落盘 `run/adb-proxy.json`、日志 `logs/adb-proxy.log`（不含完整公钥）。
+- 真机验证（Y700 / Android 16 / SukiSU，经尾网 adb）：`privileged` 下新密钥首次连接在代理写入公钥后自动重连成功（`adb shell` `privileged-silent-ok`，`adb_keys` 2→3 行后清理回 2，`autoAuthorized=1`）；`all` 下新密钥 `adb connect` 直接成功（`allow-all-ok`，`adb_keys` 不变）；`off` 恢复 `ro.adb.secure=1`、adbd 5354、无代理；总开关关闭（带 root cgroup 守护脚本）实测 `adb_enabled=0`、adbd/端口清空、代理退出，重新开启后恢复；`status` 新增字段齐全，`queryMs` 约 22 ms（多一次 `settings get`）。
+- 测试：Rust 29/29（新增 `proxy_backend_port`、公钥格式/Tailscale 网段判定、配置解析断言），Node 33/33（新增三段式 helper、UI 卡片、代理边界断言）。测试中发现并修复：`config::load()` 漏接 `adbSilent`（导致设置后回退 off）；总开关关闭处理器等待/报错导致清理 timer 未立即触发（改为非阻塞停止并由策略 tick 先停代理）。详细记录见 `docs/verification-beta1001.md` §15。
+- 限制：`privileged` 仅支持 IPv4 Tailscale 来源；`MODE=userspace` 入站尾网 ADB 本来不可达；`all` 下若守护被 `kill -9` 不会自动恢复 `ro.adb.secure`；首次 `adb connect` 在 `privileged` 下可能先显示一次 `failed to authenticate` 后自动重连成功；`status` 因实时查询 `adb_enabled` 略增耗时（~11 ms → ~22 ms）。
+
 ### 打包与发行
 
 - 模块元数据：`updateJson` 指向本仓库 `update.json`；新增 `update.json` 更新通道。
 - 许可切换为 **AGPL-3.0-only**（`LICENSE`、`module.yaml`、关于卡、APK `assets/LICENSE`），第三方组件许可保留在 `NOTICE` / `Tailscale-LICENSE.txt`。
-- 新增构建/部署/回滚脚本与测试：Rust 26 条、Node 29 条。
+- 新增构建/部署/回滚脚本与测试：Rust 29 条、Node 33 条。
 - 登录助手 APK 随模块包分发，安装脚本与守护自动完成授权与豁免配置。
 
 ### 已知限制

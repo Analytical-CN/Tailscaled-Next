@@ -15,6 +15,7 @@ test("command whitelist is fixed and rooted at nextd", () => {
     "status", "restart", "start", "stop", "enable", "disable",
     "web-ensure", "web-restart", "auth-open", "auth-url", "auth-retry",
     "auto-auth-on", "auto-auth-off", "adbd-on", "adbd-off", "adbd-port",
+    "adb-usb-on", "adb-usb-off", "adb-silent",
     "lan-auto", "lan-local", "lan-tailscale",
     "engine-status", "engine-check", "engine-prepare", "engine-apply", "engine-reset",
     "diagnostics", "logs",
@@ -142,6 +143,26 @@ test("adbd helpers summarize state and build safe commands", () => {
   assert.throws(() => logic.adbdPortCommand("05354"));
   assert.throws(() => logic.adbdPortCommand("5354;reboot"));
   assert.throws(() => logic.adbdPortCommand(""));
+  assert.equal(logic.adbdSummary({ adbd: { usbDebugging: false, enabled: true, listening: false } }).tone, "idle");
+  assert.match(logic.adbdSummary({ adbd: { usbDebugging: false, enabled: true, listening: false } }).text, /USB 调试已关闭/);
+  assert.equal(logic.adbdConnectCommand({ ipv4: "100.115.103.14", adbd: { usbDebugging: false, enabled: true, port: 5354 } }), "");
+  assert.match(logic.adbdSummary({ adbd: { enabled: true, listening: true, port: 5354, silent: "privileged", silentActive: true } }).text, /仅特权/);
+});
+
+test("three-state silent adb helpers are pure and safe", () => {
+  assert.equal(logic.adbSilentLabel("off"), "关闭");
+  assert.match(logic.adbSilentLabel("privileged"), /仅特权/);
+  assert.match(logic.adbSilentLabel("all"), /一律允许/);
+  assert.match(logic.adbSilentDescription("privileged"), /Tailscale/);
+  assert.match(logic.adbSilentDescription("all"), /ro\.adb\.secure=0/);
+  assert.equal(logic.adbSilentCommand("off"), `${logic.NEXTD} adb-silent off`);
+  assert.equal(logic.adbSilentCommand("privileged"), `${logic.NEXTD} adb-silent privileged`);
+  assert.equal(logic.adbSilentCommand("all"), `${logic.NEXTD} adb-silent all`);
+  assert.throws(() => logic.adbSilentCommand("all;reboot"));
+  assert.match(logic.adbSilentHint({ adbd: { usbDebugging: true, silent: "privileged", silentActive: true, port: 5354, backendPort: 5355, autoAuthorized: 2, lastAutoHost: "pc@test" } }), /已自动授权 2 个 Tailscale 密钥/);
+  assert.match(logic.adbSilentHint({ adbd: { usbDebugging: false, silent: "all" } }), /重新开启 USB 调试后生效/);
+  assert.match(logic.adbSilentHint({ adbd: { usbDebugging: true, silent: "all", silentActive: true } }), /ro\.adb\.secure=0/);
+  assert.match(logic.adbSilentHint({ adbd: { usbDebugging: true, silent: "privileged", silentActive: false, policyError: "boom" } }), /boom/);
 });
 
 test("settings page has the adbd maintenance card wired to the new commands", () => {
@@ -155,4 +176,20 @@ test("settings page has the adbd maintenance card wired to the new commands", ()
   assert.match(appJs, /adbdConnectCommand\(status\)/);
   assert.match(appJs, /COMMANDS\[command\], 12000/);
   assert.match(css, /\.adbd-row/);
+});
+
+test("settings page has USB debugging master switch and three-state silent selector", () => {
+  assert.match(indexHtml, /id="adb-debug-card"/);
+  assert.match(indexHtml, /id="adb-usb"[^>]*role="switch"/);
+  assert.match(indexHtml, /id="adb-silent-options"[^>]*role="radiogroup"/);
+  for (const [mode, label] of [["off", "关闭"], ["privileged", "仅特权（Tailscale）"], ["all", "一律允许"]]) {
+    assert.match(indexHtml, new RegExp(`data-silent="${mode}"[^>]*>${label}<`));
+  }
+  assert.match(indexHtml, /id="adb-silent-apply"/);
+  assert.match(appJs, /adbSilentDescription\(silentDraft\)/);
+  assert.match(appJs, /adbSilentHint\(status\)/);
+  assert.match(appJs, /toggle-usb-debug/);
+  assert.match(appJs, /apply-adb-silent/);
+  assert.match(appJs, /ro\.adb\.secure=0/);
+  assert.match(css, /\.adb-silent-block/);
 });

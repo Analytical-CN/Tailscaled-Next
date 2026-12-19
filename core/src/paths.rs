@@ -58,6 +58,10 @@ pub fn runtime_file() -> PathBuf {
     run_dir().join("runtime.json")
 }
 
+pub fn adb_proxy_stats_file() -> PathBuf {
+    run_dir().join("adb-proxy.json")
+}
+
 pub fn auth_file() -> PathBuf {
     run_dir().join("auth.json")
 }

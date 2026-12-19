@@ -70,3 +70,12 @@
 - 隔离基准结果（Y700 TB322FC/Android 16/SukiSU，独立 `tsbench0` + `10.99.0.0/24` table 52，本机 SOCKS5 127.0.0.1，performance 调频，warm-up 后 3 次 32 MiB 单流）：下载 0.174 s 中位（~184 MB/s，17–18 ticks/32 MiB）；上传 0.049 s 中位（~658 MB/s，偶发 0.256 s）；64 KiB 上传关闭 1 ms；8 流下载 64 MiB/0.514 s（124 MB/s）、8 流上传 32 MiB/0.046 s。原始 `a218730` 在同基准下 32 MiB 下载 >60 s 未完成、上传 EOF 关闭挂起（1 MiB 数据 2 ms 收完后等待 3.1 s 或更久）。
 - 测量限制：仅 Y700、单机隔离基准（不经 tailscaled/尾网）；样本 3 次/配置，未达 L2 的 ≥16 独立复制；绝对吞吐不代表真实 `userspace-networking` 端到端上限。真实 tailscaled userspace 路径本轮未复测。
 - 遗留：32 MiB 上传偶发约 0.25 s 长尾（约 1/3–1/4 次数），根因未定位（疑 TCP 重传/调度）；不影响正确性（`bad=0`）。
+
+
+## 8. USB 调试控制与三段式静默授权（2026-12-20 增补）
+
+- 适用范围：arm64 Android / root（KernelSU/SukiSU）/ 原生模式（`privileged` 的 Tailscale 入站检测仅对 native `tailscale0` 有效）；IPv4 only。
+- 开关语义：`USB 调试` 总开关＝系统 `Settings.Global.ADB_ENABLED`（关闭停 adbd 并清 `service.adb.tcp.port`，现有 `维持 ADB 调试` 暂停）；`静默 USB 调试` 为三段：`off`（默认，系统 RSA 弹窗）/ `privileged`（仅本地地址属于 `100.64.0.0/10` 的 Tailscale 入站连接免弹窗）/ `all`（`resetprop ro.adb.secure=0`，任意公钥免认证，高风险管理操作，切回/停用/退出时恢复原值）。
+- `privileged` 机制：adbd 移到内部端口（5355，冲突时 5356），对外 `adbdPort` 由 `nextd _adb-proxy` 监听；代理只对 Tailscale 来源解析 ADB 握手，在 `AUTH(RSAPUBLICKEY)` 校验公钥（524 字节 Android 公钥 base64）并追加 `/data/misc/adb/adb_keys` 后关闭该连接，标准 adb 自动重连并签名通过；USB/LAN 保持透传与系统弹窗。不使用 UI 自动化/模拟点击/无线配对/读取其他应用密钥；公钥只在 Tailscale 连接实际提交时写入，去重、不记录完整公钥到状态/日志。
+- 依赖与边界：`privileged` 自动启用 `维持 ADB 调试`，该模式下不允许直接关闭维持；`TUN_NAME` 必须为 `tailscale0`（`ts-input` 规则）；不保证 `MODE=userspace` 下入站尾网 ADB；`all` 若守护被 `kill -9` 不会自动恢复认证属性。
+- 实测（Y700 TB322FC / Android 16 / SukiSU，2026-12-20）：三态切换状态字段一致；`privileged` 新密钥免弹窗自动授权（首次 `adb connect` 可能先报一次认证失败，随后自动重连成功）；`all` 新密钥直连成功；`off`/总开关关闭恢复 `ro.adb.secure=1`/5354/无代理；总开关关闭时 en=0、adbd 与端口清空。详见 verification §15。

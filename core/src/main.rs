@@ -1,4 +1,7 @@
+#![recursion_limit = "512"]
+
 mod adbd;
+mod adbproxy;
 mod config;
 mod daemon;
 mod engine;
@@ -19,6 +22,15 @@ fn main() -> ExitCode {
     // target or deployment artifact.
     if cmd == "_tun-bridge" {
         return ExitCode::from(tunbridge::main_entry() as u8);
+    }
+    if cmd == "_adb-proxy" {
+        let listen = args.get(1).and_then(|v| v.parse::<u16>().ok()).unwrap_or(0);
+        let backend = args.get(2).and_then(|v| v.parse::<u16>().ok()).unwrap_or(0);
+        if listen < 1024 || backend < 1024 || listen == backend {
+            eprintln!("usage: nextd _adb-proxy <listen_port> <backend_port>");
+            return ExitCode::from(2);
+        }
+        return ExitCode::from(adbproxy::run(listen, backend) as u8);
     }
     match cmd {
         "daemon" => {

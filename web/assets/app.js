@@ -3,6 +3,10 @@ import {
   adbdConnectCommand,
   adbdPortCommand,
   adbdSummary,
+  adbSilentCommand,
+  adbSilentDescription,
+  adbSilentHint,
+  adbSilentLabel,
   authSummary,
   engineSourceLabel,
   expiryText,
@@ -28,6 +32,7 @@ let busyLabel = "";
 let notice = null;
 let refreshTimer = null;
 let lanDraft = "auto";
+let silentDraft = "off";
 let outputMode = null;
 let seq = 0;
 
@@ -276,8 +281,27 @@ function renderSettingsPage() {
   settingsAuth.appendChild(makeButton("打开登录助手", "auth-open"));
   settingsAuth.appendChild(makeButton("立即重试自动恢复", "auth-retry"));
 
-  // ADB maintenance
+  // USB debugging master switch + three-state silent mode
   const adbd = status?.adbd || {};
+  const usbOn = adbd.usbDebugging === true;
+  const usbSwitch = $("adb-usb");
+  usbSwitch.setAttribute("aria-checked", String(usbOn));
+  usbSwitch.disabled = busy || !status;
+  usbSwitch.setAttribute("aria-label", usbOn ? "关闭 USB 调试" : "开启 USB 调试");
+  const currentSilent = adbd.silent === "privileged" || adbd.silent === "all" ? adbd.silent : "off";
+  if (!["off", "privileged", "all"].includes(silentDraft)) silentDraft = currentSilent;
+  document.querySelectorAll("#adb-silent-options button[data-silent]").forEach((btn) => {
+    const selected = btn.dataset.silent === silentDraft;
+    btn.setAttribute("aria-checked", String(selected));
+    btn.disabled = busy || !status;
+  });
+  $("adb-silent-desc").textContent = adbSilentDescription(silentDraft);
+  $("adb-silent-hint").textContent = adbSilentHint(status);
+  const silentApply = $("adb-silent-apply");
+  silentApply.disabled = busy || !status || silentDraft === currentSilent;
+  silentApply.textContent = busy ? busyLabel || "处理中…" : silentDraft === currentSilent ? "当前已应用" : `应用：${adbSilentLabel(silentDraft)}`;
+
+  // ADB maintenance
   const adbdOn = adbd.enabled === true;
   const adbdSwitch = $("adbd-keep");
   adbdSwitch.setAttribute("aria-checked", String(adbdOn));
@@ -354,7 +378,10 @@ function applyStatus(next) {
   if (!parsed) return;
   status = parsed;
   engine = parsed.engine || engine;
-  if (!busy) lanDraft = status.lanMode || "auto";
+  if (!busy) {
+    lanDraft = status.lanMode || "auto";
+    silentDraft = status.adbd?.silent === "privileged" || status.adbd?.silent === "all" ? status.adbd.silent : "off";
+  }
   saveSnapshot(status);
   renderAll();
 }
@@ -437,6 +464,27 @@ async function handleAction(action) {
       : "关闭维持 ADB 调试会清除 TCP 调试端口并重启 adbd，当前无线 adb 连接会断开。继续？";
     if (!window.confirm(text)) return;
   }
+  if (action === "toggle-usb-debug") {
+    const turningOn = status?.adbd?.usbDebugging !== true;
+    const text = turningOn
+      ? "开启系统 USB 调试（adb_enabled=1），随后按当前静默调试设置应用。继续？"
+      : "关闭 USB 调试（adb_enabled=0）会立即停止 adbd：USB、无线与 Tailscale 上的 ADB 都会断开，需要在本机面板重新开启才能恢复。确定关闭？";
+    if (!window.confirm(text)) return;
+  }
+  if (action === "apply-adb-silent") {
+    const current = status?.adbd?.silent === "privileged" || status?.adbd?.silent === "all" ? status.adbd.silent : "off";
+    const next = ["off", "privileged", "all"].includes(silentDraft) ? silentDraft : "off";
+    if (next === current) return;
+    if (next === "all") {
+      if (!window.confirm("“一律允许”会关闭 adbd 密钥认证（ro.adb.secure=0）：任何能连到 USB/网络的设备都无需确认即可进入 ADB shell，直到切回关闭或停止模块。确定继续？")) return;
+    } else if (next === "privileged") {
+      if (!window.confirm("“仅特权”只让经本模块 Tailscale 地址进入的 ADB 免弹窗（模块代理为这些连接授权），USB/局域网连接仍需系统确认。应用会重启 adbd 并短暂断开现有 ADB；还会自动开启维持 ADB 调试。继续？")) return;
+    } else if (current === "all") {
+      if (!window.confirm("切回“关闭”会恢复 adbd 密钥认证（ro.adb.secure）并重启 adbd，当前免认证连接将断开。确定？")) return;
+    } else {
+      if (!window.confirm("切换静默调试会重启 adbd 并短暂断开现有 ADB。继续？")) return;
+    }
+  }
 
   busy = true;
   busyLabel = "";
@@ -455,6 +503,8 @@ async function handleAction(action) {
     "toggle-auto": "正在保存设置…",
     "toggle-adbd": "正在更新 ADB 设置…",
     "adbd-port": "正在应用 ADB 端口…",
+    "toggle-usb-debug": "正在切换 USB 调试…",
+    "apply-adb-silent": "正在应用静默调试…",
   };
   busyLabel = labels[action] || "处理中…";
   setNotice(busyLabel);
@@ -486,6 +536,26 @@ async function handleAction(action) {
         if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(command);
         else throw new Error("剪贴板不可用");
         setNotice("已复制 ADB 连接命令");
+        return;
+      }
+      case "toggle-usb-debug": {
+        const command = status?.adbd?.usbDebugging === true ? "adb-usb-off" : "adb-usb-on";
+        const out = await run(COMMANDS[command], 16000);
+        setNotice(out.trim());
+        await loadStatus(false, true);
+        window.setTimeout(() => {
+          if (!busy) void loadStatus(false, true);
+        }, 2400);
+        return;
+      }
+      case "apply-adb-silent": {
+        const command = adbSilentCommand(silentDraft);
+        const out = await run(command, 16000);
+        setNotice(out.trim());
+        await loadStatus(false, true);
+        window.setTimeout(() => {
+          if (!busy) void loadStatus(false, true);
+        }, 3000);
         return;
       }
       case "toggle-adbd": {
@@ -608,10 +678,18 @@ function bindEvents() {
     if (lanBtn && !busy) {
       lanDraft = lanBtn.dataset.lan;
       renderSettingsPage();
+      return;
+    }
+    const silentBtn = event.target.closest("#adb-silent-options button[data-silent]");
+    if (silentBtn && !busy) {
+      silentDraft = silentBtn.dataset.silent;
+      renderSettingsPage();
     }
   });
   $("lan-apply").addEventListener("click", () => void handleAction("lan-apply"));
   $("auto-auth").addEventListener("click", () => void handleAction("toggle-auto"));
+  $("adb-usb").addEventListener("click", () => void handleAction("toggle-usb-debug"));
+  $("adb-silent-apply").addEventListener("click", () => void handleAction("apply-adb-silent"));
   $("adbd-keep").addEventListener("click", () => void handleAction("toggle-adbd"));
   $("adbd-port-apply").addEventListener("click", () => void handleAction("adbd-port"));
   $("load-diag").addEventListener("click", () => void loadOutput("diagnostics"));
@@ -664,6 +742,7 @@ function boot() {
     status = snapshot;
     engine = snapshot.engine || null;
     lanDraft = snapshot.lanMode || "auto";
+    silentDraft = snapshot.adbd?.silent === "privileged" || snapshot.adbd?.silent === "all" ? snapshot.adbd.silent : "off";
     renderAll();
   } else {
     renderAll();

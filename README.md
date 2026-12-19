@@ -77,12 +77,14 @@ $M auth-open       # 打开登录助手
 $M auth-url        # 当前登录链接（JSON）
 $M adbd-on|adbd-off
 $M adbd-port <端口>  # 1024–65535；已开启时立即应用
+$M adb-usb-on|adb-usb-off        # 系统 USB 调试总开关（adb_enabled）
+$M adb-silent off|privileged|all # 静默调试三段：关闭 / 仅特权（Tailscale）/ 一律允许
 $M engine-status|engine-check|engine-prepare|engine-apply|engine-reset
 $M logs            # 脱敏日志（含 tun-bridge.log）
 $M diagnostics     # 详细诊断（慢路径）
 ```
 
-数据目录 `/data/adb/tailscaled-next`：`tailscaled.state`、`config/module.conf`、`config/next-settings.json`、`config/lan-mode`、`logs/`（`nextd.log` / `tailscaled.log` / `tun-bridge.log` / `web.log`）、`run/`、`engines/`、`engine-current` 等。配置文件格式与旧模块兼容；`status` 里 `userspaceTun` 字段给出桥的运行状态、TUN 名、路由与 PID，`adbd` 字段给出 `enabled / port / listening / state / pid / connectCommand / lastError`。
+数据目录 `/data/adb/tailscaled-next`：`tailscaled.state`、`config/module.conf`、`config/next-settings.json`、`config/lan-mode`、`logs/`（`nextd.log` / `tailscaled.log` / `tun-bridge.log` / `web.log`）、`run/`、`engines/`、`engine-current` 等。配置文件格式与旧模块兼容；`status` 里 `userspaceTun` 字段给出桥的运行状态、TUN 名、路由与 PID，`adbd` 字段给出 `enabled / port / listening / state / pid / connectCommand / lastError` 以及 USB 调试/静默策略字段 `usbDebugging / silent / silentActive / proxyRunning / backendPort / secureOverride / autoAuthorized / lastAutoHost / lastAutoAt / policyError`。
 
 ## 维持 ADB 调试（可选，默认关闭）
 
@@ -96,9 +98,22 @@ $M adbd-off          # 关闭维持：清除 TCP 端口并重启 adbd
 
 - 守护每 10 s 读 `/proc/net/tcp`、`/proc/net/tcp6` 判断目标端口是否在 LISTEN（不建连接、不额外起 shell）；未监听时按需 `setprop service.adb.tcp.port <端口>` 并执行 `setprop ctl.restart adbd`（服务被停用则以 `ctl.start adbd` 兜底），失败按 2–60 s 退避重试。
 - 端口已在监听且属性一致时**不重启** adbd，开启开关通常不打断当前 adb 会话；改端口或从停用恢复会短暂重启 adbd，USB / 无线 adb 会自动重连。
-- **授权边界**：adbd 监听所有网络接口，访问受 adbd RSA 授权保护；本模块不会写入 `/data/misc/adb/adb_keys`、不自动点授权弹窗、不执行无线调试配对（`adb pair`）。首次连接请在设备上点「允许」。
-- `status.adbd`：`{enabled, port, listening, state, pid, ipv4, connectCommand, lastError}`；诊断项 `adbd-not-listening`（已开启但未监听，warning）与 `adbd-listening-external`（未开启但端口被外部开启，info）。
+- **授权边界（仅「维持 ADB 调试」本身）**：adbd 监听所有网络接口，默认访问受 adbd RSA 授权保护；不自动点授权弹窗、不执行无线调试配对（`adb pair`）。首次连接请在设备上点「允许」。静默授权由下方独立的「静默 USB 调试」三段开关控制，默认关闭。
+- `status.adbd`：`{enabled, port, listening, state, pid, ipv4, connectCommand, lastError}` 及静默策略字段（见上文数据目录说明）；诊断项 `adbd-not-listening`（已开启但未监听，warning）、`adbd-listening-external`（未开启但端口被外部开启，info）与 `adb-silent-not-ready`（静默模式尚未生效，warning）。
 - 与其它会修改 adbd 端口的脚本/模块共用时避免同时作为写者（会互相重启 adbd）。
+
+## USB 调试与静默模式（2026-12-20）
+
+WebUI「设置 → USB 调试」提供两个独立开关（第二个是三段式）：
+
+1. **USB 调试**（总开关，`switch`）：写系统 `Settings.Global.ADB_ENABLED`（`settings put global adb_enabled 1/0`），等同开发者选项里的 USB 调试开关。关闭会立即停止 `adbd` 并清除 `service.adb.tcp.port`，USB、无线与 Tailscale 上的 ADB 全部断开；`维持 ADB 调试` 在总开关关闭期间暂停。可在设备本机面板重新开启。
+2. **静默 USB 调试**（三段式选择）：`off` / `privileged` / `all`。
+   - `off`（默认）：沿用系统 adbd RSA 授权与确认弹窗；
+   - `privileged`（仅特权，Tailscale）：只让**经过本模块 Tailscale 地址**（本地地址属于 `100.64.0.0/10`）进入的 ADB 连接免弹窗。实现：模块启动 `nextd _adb-proxy`，对外仍发布配置的 `adbdPort`（默认 5354），adbd 内部改监听 5355（若端口设为 5355 则内部用 5356）；代理在 ADB 握手中拦截 `AUTH(RSAPUBLICKEY)`，校验主机公钥格式（524 字节 Android 公钥）后追加到 `/data/misc/adb/adb_keys`，然后断开该连接；标准 adb 客户端会自动重连（~250 ms），用同一密钥签名认证，adbd 每次校验都会重读 `adb_keys`，因此不出现确认弹窗。USB 与局域网/其他地址的连接不经过该自动授权逻辑，仍走系统 RSA 弹窗。首次连接时 `adb connect` 可能先打印一次 `failed to authenticate`，随后自动重连成功。
+   - `all`（一律允许）：通过 `resetprop -n ro.adb.secure 0` 后重启 adbd，关闭密钥认证；任意公钥从 USB 或网络连接都免弹窗直接进入 shell。安全风险最高，仅建议临时使用；关闭时恢复原始 `ro.adb.secure`（记录在 `config/adb-secure-orig`），总开关关闭或模块停用时也会恢复。重启后由守护首个 tick 重新应用。
+- 选 `privileged` 会自动开启「维持 ADB 调试」（依赖 TCP 监听）；该模式下直接关闭「维持 ADB 调试」会被拒绝，需先把静默模式切回 `off`。切换模式会重启 adbd，现有 ADB 连接短暂断开并自动重连。
+- 边界：不使用 UI 自动化/模拟点击、不做 `adb pair`、不读取其他应用密钥；仅对 **Tailscale 来源连接实际提交**的公钥做白名单追加；`TUN_NAME` 必须保持 `tailscale0`（Tailscale `ts-input` 链会丢弃从其他接口进入的 `100.64.0.0/10` 报文，见验证文档 §14）。仅支持 IPv4 Tailscale 地址；`MODE=userspace` 时入站尾网 ADB 本来就不可达。
+- 已知：`all` 模式下由模块重启 adbd 后无认证生效；模块被强制杀死（`kill -9`）时 `ro.adb.secure` 不会自动恢复，需切回 `off` 或重启设备。`status.adbd.silentActive` 指示策略是否真正生效，`autoAuthorized` / `lastAutoHost` / `lastAutoAt` 来自 `run/adb-proxy.json`。
 
 ## 用户空间模式（Rust 转发桥）
 
@@ -140,8 +155,8 @@ SOCKS_LISTEN=127.0.0.1:1055
 ```sh
 # 依赖：Rust 1.100 + aarch64-linux-android target + Android NDK + JDK17 + Android build-tools + Node
 bash scripts/build.sh          # 产物 build/Tailscaled-Next-beta1001.zip
-(cd core && cargo test)        # Rust 单测 26 条（控制面 19 + 转发桥 7）
-node --test tests/*.test.mjs   # WebUI/模块/多提供方/DNS/隐藏/品牌/转发桥/adbd 断言 29 条
+(cd core && cargo test)        # Rust 单测 29 条（控制面 19 + 转发桥 7 + ADB 策略 3）
+node --test tests/*.test.mjs   # WebUI/模块/多提供方/DNS/隐藏/品牌/转发桥/adbd/USB 调试断言 33 条
 bash scripts/deploy.sh         # 热部署到 USB 设备（默认 HA2A00BA）
 bash scripts/rollback.sh       # 回滚到 kernelsu-tailscaled
 ```
