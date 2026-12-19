@@ -30,3 +30,16 @@ test("TUN writes retry on EAGAIN instead of silently dropping packets", () => {
   assert.match(tun, /tun write queue full/);
   assert.doesNotMatch(tun, /WouldBlock \|\| err\.kind\(\) == io::ErrorKind::Interrupted\) \{\s*return Ok\(\(\)\)/);
 });
+
+test("SOCKS writer thread wakes the main loop when out_rx space frees", () => {
+  const mod = read("core/src/tunbridge/mod.rs");
+  const start = mod.indexOf("let stop_w = stop;");
+  assert.ok(start >= 0, "writer thread block missing");
+  const end = mod.indexOf("let _ = writer.shutdown", start);
+  assert.ok(end > start, "writer shutdown marker missing");
+  const writer = mod.slice(start, end);
+  assert.match(writer, /writer\.write_all\(&chunk\)/);
+  // Without this wake a full bounded channel leaves out_retry pending and
+  // the main loop asleep until the peer's persist probe (~200 ms stall).
+  assert.match(writer, /waker\.wake\(\);/);
+});

@@ -239,3 +239,70 @@
 - 实际执行：最终版通过 10 / 共 10（3×下载 + 3×上传 + 64 KiB 上传 1 + 8 流下载 1 + 8 流上传 1 + 64 KiB 关闭 1；早期原始版 0/2：32 MiB 下载 60 s 超时、4 MiB 上传 100 s 超时）。
 - 失败明细：无（原版挂起归 F1 代码缺陷，已修）。
 - 结论：正确性与吞吐修复通过；真实 tailscaled userspace 端到端复测列入未验证项。
+
+
+## 14. 转发桥写线程唤醒与可复现复测（L2，2026-12-20 00:00–00:40）
+
+**档位**：L2。动机：上一节（§13）的结论是 n=3 的后验试错，参数消融缺少统计解释；按外部资料（smoltcp delayed-ACK / window-update issue #935、Netstack/代理缓冲案例、BDP 与测量方法）重新设计并执行可复现实验。
+
+**环境**：Y700 TB322FC / Android 16 / SukiSU；`performance` 调频；独立 `tsbench0`（当前代码路由常量 `100.64.0.0/10`，table 52，metric 5；§13 中的 `10.99.0.0/24` 是早期实验网段遗留文字）。本机 SOCKS5（`127.0.0.1:11090`）+ C `benchsocks` 服务端/客户端；32 MiB 单流，每次测量前 4 MiB warm-up，测量为 1 流（`flows=1`）。发现 Tailscale `ts-input` 链 `-s 100.64.0.0/10 ! -i tailscale0 -j DROP` 会丢弃 `tsbench0` 上的桥回包（SYN-ACK 重传、客户端 35 s 超时）；仅对测试接口临时执行 `iptables -I INPUT 1 -i tsbench0 -j ACCEPT`，清理时删除。生产 `TUN_NAME=tailscale0` 不受影响；改名会被同一规则丢弃（已写入 README 注意事项）。
+
+### 14.1 新增缺陷：SOCKS 写线程不唤醒主循环（F2）
+
+**定位**：修复前上传长尾（p75 0.257 s / p90 0.363 s / max 0.727 s，n=16）在 `tsbench0` 抓包（`tcpdump -i tsbench0`）显示：桥在对端最后一段 1240 B 后 ACK `win=528`，此后 205.9 ms 无任何桥→应用报文；直到应用侧 ~200 ms 零窗口/持久探针（528 B）到达，桥才回 ACK `win=32240` 并恢复满速。根因：`spawn_tcp_pumps` 写线程 `while let Ok(chunk) = out_rx.recv()` 消费有界通道（容量 8）后未 `waker.wake()`；通道满时主循环把数据放入 `out_retry` 并等待，`compute_timeout` 无立即唤醒条件，主循环睡到下一个 TUN 报文（即 ~206 ms 后的探针）才继续排水，smoltcp 窗口停在 528 B。属事件循环遗漏唤醒，非网络调度。
+
+**改动**：`core/src/tunbridge/mod.rs` 写线程 `writer.write_all(&chunk)` 成功后调用 `waker.wake()`；新增回归断言 `tests/tunbridge.test.mjs`（Node 29/29）。
+
+**修复前后对照**（32 MiB 单流，交替方向；修复前 n=16，修复后 n=24，均为独立复制）：
+
+| 指标 | 修复前（`140edfb`，n=16） | 修复后（本轮，n=24） |
+|---|---:|---:|
+| 下载中位 | 0.168 s（191 MB/s），范围 0.136–0.172 | 0.170 s（189 MB/s），范围 0.166–0.172 |
+| 上传中位 | 0.049 s（660 MB/s） | 0.048 s（667 MB/s） |
+| 上传 p75 / p90 / max | 0.257 / 0.458 / 0.727 s | 0.049 / 0.053 / 0.057 s |
+| 上传 >0.1 s 次数 | 6/16（0.256/0.257/0.257/0.453/0.462/0.727） | **0/24** |
+| 桥 CPU（32 MiB 上传） | 6–8 ticks | 6–8 ticks（中位 7） |
+
+### 14.2 TCP 缓冲大小扫描（预注册假设：本地桥上限是否受 32 KiB 缓冲限制）
+
+每档 n=16，4 个分块（每块 4 次/方向），块内变体顺序 `(i + 块号) mod 5` 轮换，双向顺序奇偶交替；每次变体启动新桥进程并 warm-up。均 `bad=0`（160/160 + 基线 32/32）。
+
+| TCP_BUF | 下载中位（MB/s） | 下载 p25–p75 (s) | 上传中位（MB/s） | 上传 p25–p75 (s) |
+|---:|---:|---:|---:|---:|
+| 8 KiB | 0.222 s (144) | 0.218–0.225 | 1.220 s (26) | 0.827–1.804 |
+| 16 KiB | 0.199 s (161) | 0.195–0.200 | 0.165 s (194) | 0.062–0.322 |
+| 32 KiB（默认） | 0.167 s (192) | 0.160–0.170 | 0.049 s (653) | 0.047–0.255* |
+| 64 KiB | 0.150 s (213) | 0.145–0.155 | 0.040 s (800) | 0.039–0.041 |
+| 128 KiB | 0.146 s (218) | 0.137–0.150 | 0.036 s (877) | 0.036–0.040 |
+
+\* 该轮扫描运行在 F2 修复前；上传 p75 长尾由 F2 解释（见 14.1），修复后 n=24 已无超 0.1 s 样本。下载中位随缓冲单调上升：32→128 KiB 约 +14%，16→32 KiB 约 +19%，p25–p75 很窄（噪声不足以解释）；说明在隔离本机路径上缓冲确实参与上限约束，但这是“本地 TUN↔SOCKS 环回”上限，不能直接外推到经 tailscaled netstack 的 WAN 吞吐。**本轮不据此改生产 `TCP_BUF=32768`**（保持最小改动；若后续需要提升本地桥上限，优先按此表复测再议）。
+
+### 14.3 simpleperf 热点与计数器（剖析构建：`CARGO_PROFILE_RELEASE_STRIP=false CARGO_PROFILE_RELEASE_DEBUG=1`，不发布）
+
+- 下载：2.00 s 样本、任务时钟 2.19 s、cycles 8.42e9、instructions 16.13e9（IPC 1.92）、branch-misses 10.6M（0.66%）、context-switches 132k；DSO 占比 kernel 69.7% / bionic libc 24.3% / nextd 5.9%；符号最高：`__memcpy_aarch64_nt` 18.1%、`_raw_spin_unlock_irqrestore` 14.1%、`ipt_do_table` 8.4%、`__arch_copy_to_user` 6.6%、smoltcp checksum 3.4%、`nextd::tunbridge::run` 0.86%。
+- 上传：2.00 s 样本、任务时钟 0.83 s、cycles 3.17e9、instructions 5.60e9（IPC 1.77）；DSO kernel 79.5% / libc 9.0% / nextd 11.3%；符号最高：`_raw_spin_unlock_irqrestore` 14.4%、`__arch_copy_from_user` 11.7%、`ipt_do_table` 8.0%、smoltcp checksum 8.0%、`nextd::tunbridge::run` 1.16%。
+- 注：profile 将进程发起的系统调用内核时间计入；加载循环在客户端进程创建/EOF 间有间隙，task-clock 占比不等于稳态饱和利用率。结论：桥开销以 TUN/回环/iptables 的逐包拷贝与系统调用为主，Rust 用户态（含 smoltcp 校验和）占比小，继续微调 Rust 参数空间有限。
+
+### 14.4 真实 tailscaled 端到端尝试与限制
+
+- 计划以主机（100.123.176.30）为 HTTP GET/PUT 服务端、Y700 在 native 与 userspace 模式间切换对照 32 MiB 单流。
+- 实测网络：Y700→主机 `tailscale ping` 走 DERP `hkg`，323/459 ms，直连未建立；Y700→荣耀（100.98.76.77）走 DERP `lax`，4.86 s；主机自身 `tailscale status` 显示 `offline`；native 模式下 `curl` 1 MiB 15 s 超时仅收到 69,996 B（约 4.7 KB/s），Y700 到主机 LAN IP ping 虽通但无法用于尾网数据面。结论：该中继路径无法产生可信吞吐对照，**本轮不作端到端吞吐宣称**。
+- **userspace 模式功能性验证（已部署修复版后执行）**：临时创建 `config/module.conf` `MODE=userspace` → `nextd restart`；8 s 后 `ip route get 100.123.176.30` → `dev tailscale0 table 52 src 100.100.100.1`；进程为 `tailscaled --tun=userspace-networking ... --socks5-server=127.0.0.1:1055` + `nextd _tun-bridge`；`status`：`verdict=ok / mode=userspace / backendState=Running / userspaceTun={running:true,pid:10546,tun:"tailscale0",route:"100.64.0.0/10",routeMetric:5} / diagnostics=[]`；经真实 tailscaled SOCKS 通路 `curl http://100.123.176.30:18099/ping` 返回 `code=200 t=0.193 s`（5 B）。随后删除覆盖配置、`nextd restart`，恢复 `verdict=ok / mode=native / backendState=Running / ipv4=100.115.103.14`、路由回到 `src 100.115.103.14`，桥进程退出；`adbd` 仍为 `state=ok`，调频恢复 `schedutil`，隔离测试目录/临时 iptables 规则已清理，模块备份 `/data/local/tmp/tsnext-backup-r3-20261220.tar.gz`（18 MB）。
+- 部署校验：设备 `nextd` md5 `b632b26ed2a30c5bfa6c3c67e390f6c7`（修复版）；模块 manifest `sha256sum -c` 全部 OK。未验证：真实低延迟直连路径下的 native vs userspace 吞吐；UDP 在写线程改动后的回归（本轮只改 TCP 写线程，不影响 UDP，但未重跑真机 UDP 端到端）。
+
+**证据链**：
+```
+改动：SOCKS 写线程消费 out_rx 后唤醒主循环（core/src/tunbridge/mod.rs:271+）；回归断言 tests/tunbridge.test.mjs
+目标 / 约束：消除上传 ~200 ms 停顿；提高证据强度（n≥16、分块交错、分位数）；不改协议/路由/安全边界；native 零影响
+前后对比：见 14.1 表（上传 p75 0.257→0.049 s、max 0.727→0.057 s、>0.1 s 4/16→0/24；下载中位 0.168→0.170 s 持平）
+扫描：8/16/32/64/128 KiB 各 n=16，下载 144/161/192/213/218 MB/s、上传 26/194/653/800/877 MB/s（中位）
+剖析：kernel 69.7/79.5%、libc 24.3/9.0%、nextd 5.9/11.3%（下载/上传）；smoltcp checksum 3.4/8.0%
+证据：temp/bench/{build_variants.sh,device_lib.sh,device_sweep.sh,device_block.sh,device_profile.sh,device_tailcap.sh}；原始 base_n16.out / sweep_n16.out / base_fix_n24.out / upcap.pcap / simpleperf_*.txt
+副作用/未验证：隔离测试需临时放行 tsbench0 INPUT；真实 tailscaled 端到端因 DERP(hkg 323–459 ms) 无法测吞吐，仅功能验证；生产缓冲保持 32 KiB
+回滚：git revert 本轮修复 commit（同时删除对应测试断言/文档）
+```
+
+**稳定性判定**：
+- 目标条件：Y700 / Android 16 / SukiSU / `tsbench0` 隔离 TUN + 本机 SOCKS5 / 32 MiB 单流 / `performance` 调频 / warm-up 4 MiB。
+- 实际执行：基线 n=16 双向（32/32 bad=0）；扫描 5 档 ×16×2（160/160 bad=0）；修复后 n=24 双向（48/48 bad=0）；pcap 4 次上传（其中修复前长尾 1 次捕获到 205.9 ms 间隙）；simpleperf 下载/上传各 1 次记录（4 s 采样）与 2 s stat。全部符合预期。
+- 失败明细：F2（写线程缺少唤醒）已修并回归；环境侧 `ts-input` 丢包归测试网卡命名（生产名称不受影响），已记入 README。无其它失败。

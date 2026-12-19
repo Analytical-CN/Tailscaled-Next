@@ -271,6 +271,12 @@ fn spawn_tcp_pumps(stream: TcpStream, stop: Arc<AtomicBool>, waker: Arc<Waker>) 
                 }
                 break;
             }
+            // A chunk leaving the bounded out_rx channel frees space for the
+            // main loop to retry out_retry / keep draining smoltcp. Without
+            // this wakeup a full channel lets the main loop sleep until the
+            // peer's ~200 ms persist probe arrives, stalling uploads that end
+            // on a partial TCP window (captured: 206 ms gap before window update).
+            waker.wake();
         }
         let _ = writer.shutdown(std::net::Shutdown::Write);
     });

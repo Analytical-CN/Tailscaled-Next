@@ -112,6 +112,8 @@ SOCKS_LISTEN=127.0.0.1:1055
 
 保存后执行 `nextd restart`（或等守护下一轮巡查自动切换）：`tailscaled` 以 `--tun=userspace-networking --socks5-server=127.0.0.1:1055` 运行，`nextd _tun-bridge`（与守护同一二进制，子进程运行）创建 TUN、配置地址 `100.100.100.1/32` 与 MTU 1280，把 `100.64.0.0/10` 写入 table 52（rule 5270，metric 5）接管 Tailscale 地址段流量，并在本地经 SOCKS5 转发 TCP/UDP。桥退出会清理路由与网卡；桥崩溃由 `nextd` 自动重启并在状态页标记「转发桥未就绪」。`status` 的 `userspaceTun` 字段可直接查看运行状态。
 
+> `TUN_NAME` 应保持默认 `tailscale0`。Tailscale 的 `ts-input` iptables 链包含 `-s 100.64.0.0/10 ! -i tailscale0 -j DROP`；若改成其他网卡名，桥写回的 SYN-ACK 与入站报文会被本机防火墙丢弃（实测连接停在对端重传 SYN）。
+
 ## 性能（实测，同机 Y700 / Android 16 / 双 Wi-Fi）
 
 | 指标 | kernelsu-tailscaled 2.0.7 | Tailscaled Next beta1001 |
@@ -127,7 +129,7 @@ SOCKS_LISTEN=127.0.0.1:1055
 
 用户空间转发桥（`MODE=userspace`）空闲稳态：30 s 采样 CPU ticks **0**、自愿上下文切换 **0**（优化前同条件 14 ticks / 5835 次），常驻内存约 4.5 MB；真实 tailscaled 下 TCP 与 UDP 均通过（DERP 中继路径吞吐波动大，不作数据面结论）。完整证据与限制见 [docs/verification-beta1001.md](docs/verification-beta1001.md)。
 
-**转发桥瓶颈修复（2026-12-19 晚，`nextd _tun-bridge`）**：修复主循环在 smoltcp 可推进状态（待喂数据/待排空/CloseWait/Closed/TimeWait）下仍休眠到 60 s 定时器、应用侧 FIN 未半关闭上游 SOCKS 连接、TUN 写队列满时静默丢包三处缺陷。Y700 隔离基准（本机 TUN + 本机 SOCKS5，performance 调频，32 MiB 单流）：下载 **0.174 s（约 184 MB/s，桥 CPU 17–18 ticks/32 MiB）**，上传 **0.046–0.049 s（约 660–700 MB/s，偶发 0.25 s 长尾）**，64 KiB 上传关闭 **1 ms**；8 并发下载 64 MiB 0.514 s（124 MB/s）、8 并发上传 32 MiB 0.046 s。修复前同环境 1 MiB 上传 EOF 关闭需等 3.1 s（更大传输更久/挂起），32 MiB 下载 >60 s 未完成。
+**转发桥瓶颈修复与复测（2026-12-19 晚–20 凌晨，`nextd _tun-bridge`）**：修复主循环在 smoltcp 可推进状态（待喂数据/待排空/CloseWait/Closed/TimeWait）下仍休眠到 60 s 定时器、应用侧 FIN 未半关闭上游 SOCKS 连接、TUN 写队列满时静默丢包，以及 SOCKS 写线程消费数据后不唤醒主循环导致上传在 32 KB 窗口边界停等 ~200 ms 四处缺陷。Y700 隔离基准（本机 TUN + 本机 SOCKS5，`performance` 调频，32 MiB 单流，n=24/方向）：下载中位 **0.170 s（约 189 MB/s，桥 CPU 17 ticks/32 MiB）**，上传中位 **0.048 s（约 667 MB/s，最大 0.057 s，0/24 超过 0.1 s）**；修复前上传 p75 0.257 s、最大 0.727 s（6/16 超过 0.1 s，窗口停在 528 B 等对端探针）。缓冲扫描（8/16/32/64/128 KB，每档 n=16 交错分块）显示下载中位 144→161→192→213→218 MB/s、上传中位 26→194→653→800→877 MB/s，属本地隔离上限而非端到端瓶颈。simpleperf（带符号构建）：桥进程 70–80% 周期在 kernel、24%/9% 在 libc，nextd 用户态仅 5.9%/11.3%（其中 smoltcp 校验和 3.4%/8.0%）；真实 tailscaled 端到端本轮因 DERP 中继（`hkg` 323–459 ms）无法取得有效吞吐，仅完成 userspace 模式功能性验证（`status=ok / userspaceTun.running=true`，经真实 tailscaled SOCKS 的 HTTP ping 返回 200，0.193 s；随后已恢复 native 模式）。完整证据见 [docs/verification-beta1001.md](docs/verification-beta1001.md) §14。
 
 ## 适用范围
 
@@ -139,7 +141,7 @@ SOCKS_LISTEN=127.0.0.1:1055
 # 依赖：Rust 1.100 + aarch64-linux-android target + Android NDK + JDK17 + Android build-tools + Node
 bash scripts/build.sh          # 产物 build/Tailscaled-Next-beta1001.zip
 (cd core && cargo test)        # Rust 单测 26 条（控制面 19 + 转发桥 7）
-node --test tests/*.test.mjs   # WebUI/模块/多提供方/DNS/隐藏/品牌/转发桥/adbd 断言 28 条
+node --test tests/*.test.mjs   # WebUI/模块/多提供方/DNS/隐藏/品牌/转发桥/adbd 断言 29 条
 bash scripts/deploy.sh         # 热部署到 USB 设备（默认 HA2A00BA）
 bash scripts/rollback.sh       # 回滚到 kernelsu-tailscaled
 ```

@@ -63,11 +63,19 @@
 - 真机隔离基准（Y700 TB322FC / Android 16 / SukiSU，`tsbench0` 独立 TUN + 本机 SOCKS5，performance 调频，32 MiB 单流，warm-up 后 3 次）：下载 0.170/0.176/0.174 s（中位 0.174 s ≈184 MB/s；桥 CPU 17–18 ticks/32 MiB）；上传 0.046/0.256/0.049 s（中位 0.049 s ≈658 MB/s，偶发 0.256 s 长尾）；64 KiB 上传 write 0 ms + EOF 1 ms；8 并发下载 64 MiB 0.514 s（124 MB/s）、8 并发上传 32 MiB 0.046 s。修复前：1 MiB 上传数据 2 ms 收完但 EOF 卡 3.1 s，32 MiB 下载 >60 s 超时未完成。
 - 未保留的尝试（A/B 未达 ≥10% 显著收益，均已回退）：TUN 写缓冲复用（-3% 内）、读批量 16 vs 128、数据块 16 KiB vs 64 KiB、关闭 smoltcp 延迟 ACK/Nagle。上传偶发 0.25 s 左右长尾未定位（TCP 重传/调度）；本轮未复测真实 tailscaled userspace 路径。
 
+### 用户空间转发桥写线程唤醒与可复现复测（2026-12-20 凌晨）
+
+- 定位并修复上传 200 ms 级长尾：`spawn_tcp_pumps` 写线程从有界 `out_rx`（容量 8）取走并写入 SOCKS 后不调用 `waker.wake()`；通道满时主循环把待发块留在 `out_retry` 并休眠，smoltcp 窗口停在 528 字节，对端直到 ~206 ms 的 persist 探针才重新唤醒（tsbench0 抓包证实），表现为上传 p75 0.257 s / 最大 0.727 s。写线程成功写出后补 `waker.wake()`，修复后 n=24 上传中位 0.048 s、最大 0.057 s、0/24 超 0.1 s，32 MiB CPU 约 7 ticks。
+- 按可复现方法重做基准：基线 n=16 双向交错；TCP 缓冲 8/16/32/64/128 KiB 各 n=16、4 个分块交替顺序轮换（`tsbench0` 独立 TUN + 本机 SOCKS5，`performance` 调频，warm-up 4 MiB 后 32 MiB 单流）。下载中位 0.222/0.199/0.167/0.150/0.146 s（144/161/192/213/218 MB/s）；上传中位 1.220/0.165/0.049/0.040/0.036 s（26/194/653/800/877 MB/s；修复前含写线程停顿）。结论：缓冲大小确实影响本地桥上限（32→128 KiB 下载 +14%），但只作为上限证据，**不**据此改生产默认 32 KiB。
+- simpleperf（剥离关闭 + debuginfo 构建，`-f 4000`）：下载 70% kernel / 24% bionic / 5.9% nextd，上传 80% kernel / 9% libc / 11.3% nextd；用户态最高单项为 smoltcp 校验和（下载 3.4%、上传 8.0%）。说明桥的热点主要是 TUN/回环/防火墙的拷贝与逐包系统调用，继续微调 Rust 参数空间有限。剖析构建仅用于测量，不随模块发布。
+- 环境限制与修正：当前 Y700↔主机（100.123.176.30）尾网路径为 DERP `hkg`、RTT 323–459 ms，Y700→荣耀为 DERP `lax`、ping 4.86 s，原生 1 MiB curl 15 s 仅收到 69,996 B，无法做可信端到端吞吐对照；userspace 模式功能性验证通过（`verdict=ok / mode=userspace / userspaceTun.running=true`，经真实 tailscaled SOCKS 的 HTTP ping 200、0.193 s），随后恢复 native。另外发现 Tailscale `ts-input` 链会丢弃从非 `tailscale0` 接口进入的 `100.64.0.0/10` 报文，隔离测试的 `tsbench0` 需临时加 `INPUT -i tsbench0 -j ACCEPT`（测试后删除），生产 `TUN_NAME` 应保持 `tailscale0`。
+- 部署：Y700 已更新 `nextd`（md5 `b632b26e…`），manifest 校验通过；最终状态 `verdict=ok / mode=native / Running / 100.115.103.14`、`adbd=ok`，调频恢复 `schedutil`，测试目录与临时防火墙规则已清理，模块备份 `/data/local/tmp/tsnext-backup-r3-20261220.tar.gz`。
+
 ### 打包与发行
 
 - 模块元数据：`updateJson` 指向本仓库 `update.json`；新增 `update.json` 更新通道。
 - 许可切换为 **AGPL-3.0-only**（`LICENSE`、`module.yaml`、关于卡、APK `assets/LICENSE`），第三方组件许可保留在 `NOTICE` / `Tailscale-LICENSE.txt`。
-- 新增构建/部署/回滚脚本与测试：Rust 26 条、Node 25 条（转发桥回归断言后为 Node 28 条）。
+- 新增构建/部署/回滚脚本与测试：Rust 26 条、Node 29 条。
 - 登录助手 APK 随模块包分发，安装脚本与守护自动完成授权与豁免配置。
 
 ### 已知限制
