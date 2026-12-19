@@ -53,15 +53,6 @@
         </div>
 
         <div class="card">
-          <div class="card-title">
-            <h2>自动恢复登录</h2>
-            <span id="auth-badge" class="pill">—</span>
-          </div>
-          <p id="auth-line" class="muted">用于登录过期时使用已保存的账户会话静默重连</p>
-          <div id="auth-actions" class="actions compact"></div>
-        </div>
-
-        <div class="card">
           <h2>连接信息</h2>
           <dl class="facts">
             <div class="fact"><dt>设备名</dt><dd id="f-hostname">—</dd></div>
@@ -100,6 +91,33 @@
             <li><span>应用并重启服务</span><span id="step-apply" class="step-state">未应用</span></li>
           </ol>
         </div>
+
+        <div class="card">
+          <div class="card-title">
+            <h2>自动恢复登录</h2>
+            <span id="auth-badge" class="pill">—</span>
+            <button id="auto-auth" class="switch" type="button" role="switch" aria-checked="true" aria-label="自动恢复登录"><span></span></button>
+          </div>
+          <p id="auth-line" class="muted">用于登录过期时使用已保存的账户会话静默重连</p>
+          <p class="muted small">登录过期时自动使用登录助手中保存的账户会话重连（支持 Microsoft / Google / GitHub）；首次使用请先打开一次登录助手完成登录。关闭开关后不再自动恢复。</p>
+          <div id="auth-actions" class="actions compact"></div>
+        </div>
+
+        <div class="card">
+          <h2>服务控制</h2>
+          <p class="muted small">重启或停止当前服务；禁用模块会停用守护与开机自启。</p>
+          <div id="service-actions" class="actions compact"></div>
+        </div>
+
+        <div class="card">
+          <h2>详细诊断与日志</h2>
+          <p class="muted small">高级状态检查（网卡、路由探测、配置与组件）集中在这里。</p>
+          <div class="actions compact">
+            <button id="load-diag" class="btn" type="button">详细诊断</button>
+            <button id="load-logs" class="btn" type="button">查看日志</button>
+          </div>
+          <pre id="diag-output" class="output" hidden></pre>
+        </div>
       </section>
 
       <section id="page-settings" class="page" aria-label="设置" hidden>
@@ -115,15 +133,6 @@
           <div class="actions">
             <button id="lan-apply" class="btn primary" type="button">应用局域网模式</button>
           </div>
-        </div>
-
-        <div class="card">
-          <div class="card-title">
-            <h2>自动恢复登录</h2>
-            <button id="auto-auth" class="switch" type="button" role="switch" aria-checked="true" aria-label="自动恢复登录"><span></span></button>
-          </div>
-          <p class="muted small">登录过期时自动使用登录助手中保存的账户会话重连（支持 Microsoft / Google / GitHub）；首次使用请先打开一次登录助手完成登录。</p>
-          <div id="settings-auth-actions" class="actions compact"></div>
         </div>
 
         <div class="card" id="adb-debug-card">
@@ -164,21 +173,6 @@
             <button id="copy-adbd" class="btn small" type="button" data-act="copy-adbd">复制</button>
           </div>
           <p id="adbd-hint" class="muted small"></p>
-        </div>
-
-        <div class="card">
-          <h2>服务控制</h2>
-          <div id="service-actions" class="actions compact"></div>
-        </div>
-
-        <div class="card">
-          <h2>详细诊断与日志</h2>
-          <p class="muted small">高级状态检查（网卡、路由探测、配置与组件）集中在这里。</p>
-          <div class="actions compact">
-            <button id="load-diag" class="btn" type="button">详细诊断</button>
-            <button id="load-logs" class="btn" type="button">查看日志</button>
-          </div>
-          <pre id="diag-output" class="output" hidden></pre>
         </div>
 
         <section class="card about" id="about-card" aria-label="关于">

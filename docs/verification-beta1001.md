@@ -350,3 +350,11 @@
 回滚：git revert 本轮 commit 后重新 build/deploy；或恢复备份 r4 并重启 daemon（旧版 nextd b632b26e）
 副作用：默认新增一次 settings get（status +11 ms）；`all` 会全局关闭 adbd 认证；切换模式/端口重启 adbd 导致现有 ADB 短暂断开
 ```
+
+
+## 16. WebUI 页面归属调整（2026-12-20 凌晨）
+
+- 需求：把「自动恢复登录」「服务控制」「详细诊断与日志」全部挪到 WebUI 的「引擎」页签。
+- 改动：`web/index.html` 将状态页的自动恢复登录卡与设置页的自动恢复登录开关卡、服务控制卡、详细诊断与日志卡移入 `#page-engine`，合并为一张自动恢复登录卡（`auth-badge` + `auto-auth` 开关 + `auth-line` + `auth-actions`）；`web/assets/app.js` 新增 `renderEngineOps()` 统一渲染这三块并删除 `renderSettingsPage` 中对应代码；`web/assets/style.css` 增加 `.card-title .pill { margin-left: auto; }` 让胶囊靠右贴近开关。
+- 测试：Node 34/34（新增 `engine page owns auto-login, service control and diagnostics cards`，断言这些 id 只在引擎页出现、状态/设置页不再包含，且状态页保留连接信息、设置页保留局域网/USB/ADB 卡片）；`node --check` 通过。
+- 限制：未做真机截图/点击（遵守规则）；通过设备端拉取 webroot 文件 md5 核对部署一致。

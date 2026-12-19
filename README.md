@@ -61,9 +61,9 @@
 
 ## WebUI 页面
 
-- **状态**：结论卡 + 原因 + 主操作（打开面板 / 重启 / 登录 / 启动）、自动恢复登录卡（状态 / 重试 / 打开助手）、连接信息（设备名、tailnet、在线节点、密钥到期、局域网模式、引擎版本）。
-- **引擎**：当前/内置/最新/待应用版本，检查更新、下载并校验、应用并重启、恢复内置引擎。
-- **设置**：局域网访问模式、自动恢复登录开关、维持 ADB 调试（开关 / 端口 / 连接命令复制）、服务控制（重启/停止/禁用/启用）、详细诊断与日志（慢路径检查收在这里）、关于卡（版本、作者、GitHub、AGPL-3.0、致谢）。
+- **状态**：结论卡 + 原因 + 主操作（打开面板 / 重启 / 登录 / 启动）、连接信息（设备名、tailnet、在线节点、密钥到期、局域网模式、引擎版本）。
+- **引擎**：引擎更新（当前/内置/最新/待应用版本，检查更新、下载并校验、应用并重启、恢复内置引擎）、自动恢复登录（状态胶囊 + 总开关 + 打开登录助手 / 重试 / 浏览器登录）、服务控制（重启/停止/禁用/启用）、详细诊断与日志（慢路径检查收在这里）。
+- **设置**：局域网访问模式、USB 调试（总开关 + 三段式静默模式）、维持 ADB 调试（开关 / 端口 / 连接命令复制）、关于卡（版本、作者、GitHub、AGPL-3.0、致谢）。
 
 ## 命令与数据
 
@@ -156,7 +156,7 @@ SOCKS_LISTEN=127.0.0.1:1055
 # 依赖：Rust 1.100 + aarch64-linux-android target + Android NDK + JDK17 + Android build-tools + Node
 bash scripts/build.sh          # 产物 build/Tailscaled-Next-beta1001.zip
 (cd core && cargo test)        # Rust 单测 29 条（控制面 19 + 转发桥 7 + ADB 策略 3）
-node --test tests/*.test.mjs   # WebUI/模块/多提供方/DNS/隐藏/品牌/转发桥/adbd/USB 调试断言 33 条
+node --test tests/*.test.mjs   # WebUI/模块/多提供方/DNS/隐藏/品牌/转发桥/adbd/USB 调试/引擎页归属断言 34 条
 bash scripts/deploy.sh         # 热部署到 USB 设备（默认 HA2A00BA）
 bash scripts/rollback.sh       # 回滚到 kernelsu-tailscaled
 ```
