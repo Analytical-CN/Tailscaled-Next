@@ -13,7 +13,7 @@
 | 引擎 | 内置 1.106.5-kst2（带 Android dnsproxyd/接口发现/局域网重叠网段补丁）；手动更新官方引擎（≥ 内置版本）可用，官方引擎不保证 Android 补丁；失败自动回滚 |
 | 状态目录 | `/data/adb/tailscaled-next`；首次启动仅在自身无 `tailscaled.state` 且 `/data/adb/kernelsu-tailscaled/tailscaled.state` 存在时复制一次（不移动、不删除旧数据） |
 | 与旧模块共存 | 不允许两个使用同一节点身份的 tailscaled 并发：安装脚本会停止并 `disable` 旧的 `kernelsu-tailscaled`；回滚脚本会恢复它 |
-| 登录自动恢复 | 需要：① 登录助手 APK 已安装且用户至少主动打开过一次（桌面图标或 WebUI 按钮），使其常驻前台服务存活；② WebView 中已保存有效的 Microsoft / login.tailscale.com 会话（首次绑定后由 CookieManager 持久化）；③ 网络可达 Tailscale 与 Microsoft 登录服务。遇到密码/验证码/多因素认证页面时不自动填写凭据，转为提示手动登录 |
+| 登录自动恢复 | 需要：① 登录助手 APK 已安装且用户至少主动打开过一次（桌面图标或 WebUI 按钮），使其常驻前台服务存活；② WebView 中已保存有效的登录提供方会话（支持 Microsoft / Google / GitHub，按序尝试；不自动点击 Apple 与 Passkey；首次绑定后由 CookieManager 持久化）；③ 网络可达 Tailscale 与对应登录服务。遇到密码/邮箱/验证码/多因素认证页面时不自动填写凭据，自动切到下一个提供方，全部失败后转为提示手动登录 |
 | 自动恢复限制 | 登录助手进程被系统杀死、设备重启后未再次打开登录助手时，后台自动恢复不可用（状态页会提示"登录助手未在后台运行"）；单次尝试超时 80 s（服务）/60 s（守护），3 次失败后停止自动重试并由用户手动打开登录助手；ZUI 等 ROM 阻止从 root 拉起未运行组件（已用常驻服务 + 显式广播规避，但首次启动需用户操作） |
 | 状态查询 | 依赖 `tailscaled` 本地 unix socket `/localapi/v0/status`（失败时退回 CLI）；守护进程未运行时仍可只读查询 |
 | 不宣称 | 不修改系统 DNS、不接管系统 VPN 槽位、不承诺重启后到 Running 的时延（由 Tailscale 控制面握手决定，实测 9–15 s）；不承诺省电百分比；不支持无障碍/屏幕交互自动化 |
@@ -31,5 +31,5 @@
 - 目标条件：设备 Y700 TB322FC / Android 16 / 上述状态与网络。
 - 适用范围：本文 §1（目标条件 ⊆ 适用范围：是）。
 - 实际执行：Rust 单测 12/12；Node WebUI/模块测试 13/13；设备 `status/restart/web-ensure/web-restart/engine-check/engine-prepare/engine-apply/engine-reset/diagnostics/logs` 全部成功；`engine-apply`（官方 1.106.6）→ Running 成功，`engine-reset` → 内置 1.106.5 成功。
-- 未覆盖：登录过期端到端自动恢复（需要用户在登录助手中完成一次 Microsoft 会话绑定，见 README）；ZUI 下自动拉起的失败路径已在设备日志确认改用"常驻服务 + 广播"设计，但真实客户端的广播触发仍需绑定后验证。
-- 结论：功能与性能路径通过；自动登录端到端待用户绑定后验收（F6 前置条件缺失，不冒充已通过）。
+- 登录过期端到端自动恢复：2026-12-19 17:55–17:57 已在设备上实际发生并成功恢复（日志：NeedsLogin → 自动触发登录助手 → 首次 62s 超时 → 17:57:01 自动重试 → 17:57:29 backend Running / auto login recovered）。首次超时原因未定位，退避重试后成功。
+- 结论：功能、性能与登录自动恢复端到端均已通过（单次事件样本）。

@@ -56,8 +56,8 @@ public class LoginActivity extends Activity {
         String authUrl = getIntent() != null ? getIntent().getStringExtra("auth_url") : null;
         boolean hasAuthUrl = !TextUtils.isEmpty(authUrl);
         status.setText(hasAuthUrl
-                ? "登录助手 · 完成 Microsoft 登录后将自动返回"
-                : "登录助手 · 用 Microsoft 账户登录一次，保存会话以便以后自动恢复");
+                ? "登录助手 · 完成登录后将自动返回"
+                : "登录助手 · 登录一次，保存会话以便以后自动恢复");
         status.setTextColor(Color.WHITE);
         status.setTextSize(13.5f);
         LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);

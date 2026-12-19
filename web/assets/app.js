@@ -182,13 +182,13 @@ function renderStatusPage() {
   if (!auth.helperInstalled) {
     authLine.textContent = "未检测到登录助手 APK。请重新安装模块以启用登录过期自动恢复。";
   } else if (auth.state === "attempting") {
-    authLine.textContent = "正在后台使用登录助手中保存的会话重新连接 Tailscale…";
+    authLine.textContent = "正在后台使用登录助手中保存的账户会话重新连接 Tailscale…";
   } else if (auth.state === "failed" && auth.lastError) {
     authLine.textContent = `自动恢复未成功：${auth.lastError}`;
   } else if (auth.lastSuccessAt) {
     authLine.textContent = `上次自动恢复成功：${formatTime(auth.lastSuccessAt)}。登录过期时会自动静默重连。`;
   } else {
-    authLine.textContent = "登录过期时自动使用登录助手中保存的 Microsoft 会话静默重连。首次使用请打开“Tailscaled Next 登录助手”应用完成一次 Microsoft 登录（之后保持后台就绪即可）。";
+    authLine.textContent = "登录过期时自动使用登录助手中保存的账户会话静默重连（支持 Microsoft / Google / GitHub）。首次使用请打开“Tailscaled Next 登录助手”应用完成一次登录（之后保持后台就绪即可）。";
   }
   const authActions = $("auth-actions");
   clearChildren(authActions);
@@ -270,7 +270,7 @@ function renderSettingsPage() {
 
   const settingsAuth = $("settings-auth-actions");
   clearChildren(settingsAuth);
-  settingsAuth.appendChild(makeButton("打开登录助手（绑定会话）", "auth-open"));
+  settingsAuth.appendChild(makeButton("打开登录助手", "auth-open"));
   settingsAuth.appendChild(makeButton("立即重试自动恢复", "auth-retry"));
 
   const service = $("service-actions");
@@ -363,7 +363,7 @@ async function actionOpenPanel() {
 async function actionAuthOpen() {
   try {
     const out = await run(COMMANDS["auth-open"], 12000);
-    setNotice(out.trim() || "已打开登录助手，请在弹出的窗口中完成一次 Microsoft 登录");
+    setNotice(out.trim() || "已打开登录助手，请在弹出的窗口中完成登录");
   } catch (error) {
     setNotice(`无法打开登录助手：${error.message || error}。可尝试“在浏览器打开登录页”。`, true);
   }

@@ -268,6 +268,7 @@ struct Daemon {
     next_health_at: u64,
     exit: bool,
     registered: Option<File>,
+    last_pref_fix_at: u64,
 }
 
 impl Daemon {
@@ -557,10 +558,14 @@ impl Daemon {
         }
         let action = format!("{}.TRIGGER", self.cfg.auth_package);
         let receiver = format!("{}/.AuthReceiver", self.cfg.auth_package);
+        let providers = self.cfg.auth_providers.join(",");
         let (code, out, err) = util::capture_timeout(
             8,
             Self::am_bin(),
-            &["broadcast", "-a", &action, "-n", &receiver, "--es", "auth_url", url],
+            &[
+                "broadcast", "-a", &action, "-n", &receiver, "--es", "auth_url", url, "--es", "providers",
+                &providers,
+            ],
         )?;
         let combined = format!("{} {}", out.trim(), err.trim());
         if code != 0
@@ -747,6 +752,50 @@ impl Daemon {
         }
     }
 
+    /// On Android there is no /etc/resolv.conf. If accept-dns got enabled (for
+    /// example by a fresh login profile), Tailscale emits a permanent health
+    /// warning. Disable it on the live daemon so the service returns to a clean
+    /// state; this is throttled and only applies when resolv.conf is absent.
+    fn heal_dns_prefs(&mut self, status: Option<&Value>) -> bool {
+        let Some(st) = status else { return false };
+        if st.get("BackendState").and_then(Value::as_str) != Some("Running") {
+            return false;
+        }
+        if Path::new("/etc/resolv.conf").exists() {
+            return false;
+        }
+        let Ok(prefs) = localapi::prefs(&paths::socket_file(), 600) else { return false };
+        if prefs.get("CorpDNS").and_then(Value::as_bool) != Some(true) {
+            return false;
+        }
+        let now = util::now_secs();
+        if now.saturating_sub(self.last_pref_fix_at) < 30 {
+            return false;
+        }
+        self.last_pref_fix_at = now;
+        let Ok(eng) = engine::select() else { return false };
+        let sock = paths::socket_file().to_string_lossy().to_string();
+        let sock_arg = format!("--socket={sock}");
+        match util::capture_timeout(
+            4,
+            eng.tailscale.to_str().unwrap_or(""),
+            &[&sock_arg, "set", "--accept-dns=false"],
+        ) {
+            Ok((0, _, _)) => {
+                log_info("auto-healed: disabled accept-dns because /etc/resolv.conf is unavailable on Android");
+                true
+            }
+            Ok((code, _, err)) => {
+                log_info(&format!("accept-dns auto-heal failed ({code}): {}", err.trim()));
+                false
+            }
+            Err(e) => {
+                log_info(&format!("accept-dns auto-heal error: {e}"));
+                false
+            }
+        }
+    }
+
     fn check_auth(&mut self, backend: Option<&str>) {
         let now = util::now_secs();
         if backend == Some("Running") {
@@ -773,7 +822,7 @@ impl Daemon {
             return;
         }
         if self.auth.state == "attempting" {
-            if now.saturating_sub(self.auth.helper_started_at) > 60 {
+            if now.saturating_sub(self.auth.helper_started_at) > 95 {
                 self.auth_fail("自动登录超时");
             }
             return;
@@ -816,7 +865,7 @@ impl Daemon {
         let (code, out, err) = util::capture_timeout(8, Self::am_bin(), &args)?;
         let combined = format!("{} {}", out.trim(), err.trim());
         if code == 0 && !combined.contains("Error:") && !combined.contains("Exception") && !combined.contains("Permission Denial") {
-            return Ok(json!({"ok": true, "message": "已打开登录助手，请完成 Microsoft 登录后关闭窗口"}));
+            return Ok(json!({"ok": true, "message": "已打开登录助手，请完成登录后关闭窗口"}));
         }
         // ZUI may block starts from com.android.shell; fall back to monkey
         // before telling the user to open the launcher icon manually.
@@ -826,7 +875,7 @@ impl Daemon {
             &["-p", &self.cfg.auth_package, "-c", "android.intent.category.LAUNCHER", "1"],
         ) {
             if mcode == 0 && mout.contains("Events injected: 1") {
-                return Ok(json!({"ok": true, "message": "已打开登录助手，请完成 Microsoft 登录后关闭窗口"}));
+                return Ok(json!({"ok": true, "message": "已打开登录助手，请完成登录后关闭窗口"}));
             }
         }
         Err(format!(
@@ -1230,6 +1279,11 @@ impl Daemon {
             log_info(&format!("backend -> {}", backend.as_deref().unwrap_or("unknown")));
             self.last_backend = backend.clone();
         }
+        let has_health = status
+            .as_ref()
+            .map(|s| s.get("Health").and_then(Value::as_array).map(|a| !a.is_empty()).unwrap_or(false))
+            .unwrap_or(false);
+        let healed = self.heal_dns_prefs(status.as_ref());
         self.last_status = status;
         self.check_auth(backend.as_deref());
         if self.tailscaled.is_some() {
@@ -1243,7 +1297,9 @@ impl Daemon {
         let urgent = matches!(backend.as_deref(), Some("NeedsLogin") | Some("Starting"))
             || backend.is_none()
             || self.auth.state == "attempting"
-            || self.tailscaled.is_none();
+            || self.tailscaled.is_none()
+            || healed
+            || has_health;
         let interval = if urgent { 2 } else { 10 };
         // Wake up in time for auth cooldown and daemon restart deadlines.
         let mut next = now + interval;
@@ -1378,6 +1434,7 @@ pub fn run(boot: bool) -> i32 {
         next_health_at: util::now_secs(),
         exit: false,
         registered: Some(lock),
+        last_pref_fix_at: 0,
     };
     if boot && enabled {
         d.set_wanted(true);

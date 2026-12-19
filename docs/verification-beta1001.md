@@ -68,12 +68,22 @@
 - 触发：通过本地 API/`tailscale login` 获取登录链接 → `pidof` 确认助手进程存活 → `am broadcast` 触发隐藏 WebView → `auto.js` 自动提交 Microsoft 登录并点击保存的账户/保持登录；成功/超时后停止 WebView。
 - 凭据安全：WebView cookie 由 `CookieManager` 持久化；不读取、不打印、不填写密码；检测到密码框自动停止并提示。
 
-**未完成项（明确标记，不宣称通过）**：真实 Microsoft 会话绑定与登录过期端到端自愈尚未在设备上执行——原因：① ZUI 禁止从 root/shell 拉起未运行组件，登录助手必须由用户在桌面手动打开一次（按用户规则不擅自切前台）；② 微软登录需要用户本人在 WebView 中完成一次账户授权。验收步骤见 README「首次使用 / 登录绑定」，随后可用 `tailscale logout` 或等待真实过期验证自愈。
+**端到端验证（17:55–17:57 设备真实事件）**：用户在桌面打开登录助手完成绑定后，Tailscale 登录过期（`NeedsLogin`）。`nextd.log` 记录：17:55:40 获取登录链接 → 17:55:43 `auto login helper started` → 17:56:45 首次尝试超时（1/3，冷却 15 s）→ 17:57:01 自动重试 → 17:57:29 `backend -> Running` / `auto login recovered: backend is Running`。`auth.lastSuccessAt` 更新，`KeyExpiry` 从 2027-05-08 刷新为 2027-06-17（说明确实发生重新认证，而非沿用旧会话）。首次尝试超时的具体原因未定位，退避重试后成功。
 
 ## 6. 稳定性判定（skill 5.6.5）
 
 - 目标条件：Y700 TB322FC / Android 16 / SukiSU / 复用状态 / 双 Wi-Fi 在线；root 执行 `nextd`（与 WebUI 同身份）。
 - 适用范围：`docs/scope.md`（beta1001）；目标条件 ⊆ 适用范围：是。
 - 实际执行：Rust 12/12；Node 13/13；设备命令 `status/restart/web-ensure/web-restart/engine-check/engine-prepare/engine-apply/engine-reset/logs/diagnostics` 全部成功；连续 9 次 restart 后最终 `Running/ok`；无崩溃/挂死；manifest 0 错。
-- 失败明细：两次开发期失败（`process is bad` 为 ZUI 自动拉起限制 F2/设计外；`engine` 管道未排空导致 tailscaled 启动阻塞，已修复为 F1 代码缺陷并回归验证重启/日志正常）。
-- 结论：已覆盖路径通过；**登录过期端到端自愈待绑定后验收（F6 条件缺失，不计入已通过）**。
+- 失败明细：开发期两次修复（`process is bad` 为 ZUI 自动拉起限制 F2/设计外，改为常驻服务+广播；子进程日志管道未排空导致 tailscaled 启动阻塞 F1，已修并回归）；自动恢复首次 62 s 超时后按退避重试成功（属重试后成功，首次超时根因未定位，保留记录若复现按 F1 跟进）。
+- 结论：功能、时延、引擎更新与登录过期自动恢复（1 次真实事件）均通过。
+
+## 7. 18:00 修订（用户反馈 3 项）
+
+1. **“USB 已连接但仍显示网络异常”根因与修复**：实际网络正常（USB、双 Wi-Fi、peers 均通）；`tailscale status` 的 `Health` 报 `Tailscale failed to fetch the DNS configuration of your device: open /etc/resolv.conf: no such file or directory`，且 `prefs.CorpDNS=true`（重新认证后被打开）。Android 无 `/etc/resolv.conf`，旧分类把含 `dns` 的 Health 一律映射为“网络连接异常”，属误报。
+   - 修复 A（分类）：`health_is_benign()` 将 `/etc/resolv.conf` / `fetch the dns configuration` 视为 Android 预期提示，不参与网络异常判定；网络异常仅匹配 DERP/控制面/超时等真正连通性关键词。
+   - 修复 B（自愈）：`nextd` 巡查发现 `Running ∧ corpDNS=true ∧ /etc/resolv.conf 不存在` → 执行 `tailscale set --accept-dns=false`（30 s 节流），日志 `auto-healed: disabled accept-dns because /etc/resolv.conf is unavailable on Android`。
+   - 验证：部署后日志 10:02:47 UTC 出现 auto-healed；`prefs.acceptDNS=false`；`status` 返回 `verdict=ok` / `运行正常` / `detail=已连接到 Tailnet…`；raw `health` 中残留一条旧提示但 `diagnostics` 仅 info `android-dns-config`，不再显示异常。
+2. **登录助手多提供方**：静默认证支持 **Microsoft / Google / GitHub**，按配置顺序（默认 microsoft → google → github）尝试；某提供方出现密码/邮箱/用户名输入框即 `needs-credentials`，服务自动切下一个提供方，最多 3 次；全部失败才提示手动登录。自动点击账号磁贴/同意按钮；Apple（按用户要求）与 Passkey 不参与自动点击。可见绑定窗口不自动提交提供方，用户可手动点任意按钮登录，只负责检测成功并关闭。`ALLOWED_PROVIDERS` 白名单拒绝 apple。单测新增 `auth-fallback.test.mjs` 3 条；Node 16/16、Rust 13/13。
+3. **文案**：登录助手标题改为「完成登录后将自动返回」/「登录一次，保存会话以便以后自动恢复」；WebUI/通知/状态文案中的“Microsoft 登录”统一改为“登录/已保存的账户会话”（README 列出支持提供方）。
+4. 部署：`scripts/deploy.sh` 热部署成功（manifest 26 文件校验通过；APK 安装后设备 base.apk md5 与仓库 `e135a206…` 一致）。**注意**：`pm install -r` 会终止登录助手进程，更新后需再次在桌面打开一次登录助手以恢复常驻服务（本次部署后 `pidof` 为空，属预期）。

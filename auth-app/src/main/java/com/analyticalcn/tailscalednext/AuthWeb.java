@@ -66,7 +66,11 @@ final class AuthWeb {
         return wv;
     }
 
-    static void inject(WebView wv) {
+    static void inject(WebView wv, String provider) {
+        String safe = provider == null ? "" : provider.replaceAll("[^a-z]", "");
+        if (!safe.isEmpty()) {
+            wv.evaluateJavascript("window.__tsnextProvider='" + safe + "';", null);
+        }
         String script = autoScript(wv.getContext());
         if (!script.isEmpty()) {
             wv.evaluateJavascript(script, null);
@@ -92,6 +96,7 @@ final class AuthWeb {
         Runnable onProgress;
         final AtomicBoolean done = new AtomicBoolean(false);
         volatile String lastReason = "";
+        volatile String provider = "";
 
         BaseClient(Runnable onDone, Runnable onProgress) {
             this.onDone = onDone;
@@ -122,7 +127,7 @@ final class AuthWeb {
         public void onPageFinished(WebView view, String url) {
             Log.i(TAG, "page finished: " + safeUrl(url));
             if (onProgress != null) onProgress.run();
-            AuthWeb.inject(view);
+            AuthWeb.inject(view, provider);
         }
 
         @Override

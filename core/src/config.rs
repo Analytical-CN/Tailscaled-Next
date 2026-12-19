@@ -4,6 +4,25 @@ use std::fs;
 use crate::paths;
 
 pub const DEFAULT_AUTH_PACKAGE: &str = "com.analyticalcn.tailscalednext";
+pub const ALLOWED_PROVIDERS: [&str; 3] = ["microsoft", "google", "github"];
+
+pub fn parse_providers(value: Option<&Value>) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(arr) = value.and_then(Value::as_array) {
+        for item in arr {
+            if let Some(p) = item.as_str() {
+                let p = p.trim().to_ascii_lowercase();
+                if ALLOWED_PROVIDERS.contains(&p.as_str()) && !out.contains(&p) {
+                    out.push(p);
+                }
+            }
+        }
+    }
+    if out.is_empty() {
+        out = ALLOWED_PROVIDERS.iter().map(|s| s.to_string()).collect();
+    }
+    out
+}
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -17,6 +36,7 @@ pub struct Config {
     pub device_hostname: String,
     pub auto_auth: bool,
     pub auth_package: String,
+    pub auth_providers: Vec<String>,
 }
 
 impl Default for Config {
@@ -32,6 +52,7 @@ impl Default for Config {
             device_hostname: String::new(),
             auto_auth: true,
             auth_package: DEFAULT_AUTH_PACKAGE.into(),
+            auth_providers: ALLOWED_PROVIDERS.iter().map(|s| s.to_string()).collect(),
         }
     }
 }
@@ -176,7 +197,9 @@ pub fn load() -> Result<Config, String> {
         }
     }
     let text = fs::read_to_string(&path).map_err(|_| "Configuration file is missing".to_string())?;
-    parse(&text, lan_override.as_deref(), auto_auth, auth_pkg)
+    let mut cfg = parse(&text, lan_override.as_deref(), auto_auth, auth_pkg)?;
+    cfg.auth_providers = parse_providers(settings.get("authProviders"));
+    Ok(cfg)
 }
 
 pub fn save_auto_auth(enabled: bool) -> Result<(), String> {
@@ -215,6 +238,17 @@ mod tests {
         assert_eq!(cfg.lan_mode, "local");
         assert!(!cfg.auto_auth);
         assert_eq!(cfg.web_listen, "127.0.0.1:8088");
+    }
+
+    #[test]
+    fn providers_default_and_filter() {
+        let cfg = parse("MODE=native\n", None, true, "").unwrap();
+        assert_eq!(cfg.auth_providers, vec!["microsoft", "google", "github"]);
+        assert_eq!(parse_providers(None), vec!["microsoft", "google", "github"]);
+        let v = serde_json::json!(["google", "apple", "github", "google", "bogus"]);
+        assert_eq!(parse_providers(Some(&v)), vec!["google", "github"]);
+        let empty = serde_json::json!([]);
+        assert_eq!(parse_providers(Some(&empty)), vec!["microsoft", "google", "github"]);
     }
 
     #[test]

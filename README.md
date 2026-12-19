@@ -34,7 +34,7 @@
    - 复杂检查（网卡地址、Peer 路由探测、配置、日志）收进「设置 → 详细诊断与日志」。
    - 首屏先用 localStorage 快照立即绘制，再异步刷新；WebUI 资源全部本地、无外链、无框架（约 47 KB）。
 3. **登录过期自动静默恢复**
-   - 检测到 `BackendState=NeedsLogin`（或设备密钥到期）时，守护自动获取登录链接并通知已就绪的登录助手进程，用其 WebView 中保存的 Microsoft 会话自动重连；成功后自动清理、记录上次成功时间。
+   - 检测到 `BackendState=NeedsLogin`（或设备密钥到期）时，守护自动获取登录链接并通知已就绪的登录助手进程，用其 WebView 中保存的账户会话自动重连（按 `microsoft → google → github` 顺序尝试，凭据页出现即自动切换到下一个，不填密码）；成功后自动清理、记录上次成功时间。
    - 失败有 15 s → 30 s → 60 s → 120 s → 240 s → 300 s 退避，3 次失败后提示用户打开登录助手手动认证一次。
    - `AuthURL` 不写入状态 JSON、不写日志；日志里的 URL/密钥/token 统一替换为占位符。
 4. **连接稳定性 / 自愈**
@@ -46,13 +46,13 @@
    - 重启命令：中位数约 0.36 s（原版约 1.13 s）；会话恢复 Running 的时间取决于 Tailscale 控制面握手（实测 9–15 s，新旧模块同量级，受网络影响，非本模块开销）。
 6. **登录助手 APK**
    - `com.analyticalcn.tailscalednext`：一个可见 WebView（首次绑定/手动修复）+ 常驻低优先级前台服务（保存 cookie、接收守护广播、隐藏 1 px WebView 自动点击登录）。
-   - 首次需要在桌面打开一次「Tailscaled Next 登录助手」并用 Microsoft 账户登录一次；之后登录过期可由守护自动恢复（无需打开界面）。
+   - 首次需要在桌面打开一次「Tailscaled Next 登录助手」并完成一次登录（Microsoft / Google / GitHub 均可，Apple 与 Passkey 不参与自动点击）；之后登录过期可由守护自动恢复（无需打开界面）。
 
 ## 首次使用 / 登录绑定
 
 1. 在 KernelSU 管理器中安装 `Tailscaled-Next-beta1001.zip` 并重启（或使用 `scripts/deploy.sh` 直接热部署到设备）。
 2. 打开模块 WebUI，确认状态为「运行正常」。若复用旧模块状态，设备名与 Tailscale IP 保持不变。
-3. **绑定自动登录**（仅第一次）：在桌面打开「Tailscaled Next 登录助手」图标（或在 WebUI 点「打开登录助手」），在 WebView 中完成一次 Microsoft 登录。登录成功后窗口自动关闭，系统会保留一条低优先级常驻通知「Tailscaled Next 登录助手 · 自动恢复已就绪」。
+3. **绑定自动登录**（仅第一次）：在桌面打开「Tailscaled Next 登录助手」图标（或在 WebUI 点「打开登录助手」），在 WebView 中完成一次登录（Microsoft / Google / GitHub / Apple 等页面按钮均可手动选择；静默自动恢复支持 Microsoft / Google / GitHub）。登录成功后窗口自动关闭，系统会保留一条低优先级常驻通知「Tailscaled Next 登录助手 · 自动恢复已就绪」。
    - 小米/联想 ZUI 等 ROM 会拦截从 root/shell 自动拉起未在前台的组件（`ZuiAutoRunManager: isAllowStart not allow start callingPackage=com.android.shell`）。因此登录助手必须由用户在桌面手动打开一次来启动常驻服务；之后守护通过显式广播触发，不再需要启动组件。
    - 如果系统回收了登录助手进程（重启/清理后台后），后台自动恢复会失败并提示"登录助手未在后台运行"，再次打开一次登录助手即可。
 4. 登录过期时：状态页会显示「登录已过期 → 正在自动恢复登录…」，成功后自动回到「运行正常」。
@@ -102,8 +102,8 @@ $M diagnostics     # 详细诊断（慢路径，WebUI 设置页调用）
 
 - 目标设备：arm64 Android 16（Y700 TB322FC）KernelSU/SukiSU，root 权限；其它 Android 版本/机型未验证。
 - `MODE=native` 完整支持；`MODE=userspace` 仅启动 `tailscaled --tun=userspace-networking` 与本地 SOCKS5（1055），不自动配置 hev-socks5-tunnel TUN 路由（较原版降级）。
-- 登录助手依赖 WebView 保存的 Microsoft 会话；首次绑定及进程被回收后需手动打开一次应用。ZUI/其它 ROM 的后台启动限制可能阻止从 root 自动拉起界面。
-- 自动恢复依赖网络可达 `login.tailscale.com` 与 Microsoft 登录服务；需要验证码/密码时不会自动填写凭据，会提示手动登录。
+- 登录助手依赖 WebView 保存的账户会话（静默重试顺序 Microsoft → Google → GitHub，不自动点击 Apple/Passkey）；首次绑定及进程被回收后需手动打开一次应用。ZUI/其它 ROM 的后台启动限制可能阻止从 root 自动拉起界面。
+- 自动恢复依赖网络可达 `login.tailscale.com` 与对应登录服务；需要验证码/密码时不会自动填写凭据，会切换到下一个提供方或提示手动登录。
 - 手动更新为官方引擎，默认不带本项目的 `KST_LOCAL_LAN_TUN` 兼容补丁（"自动/本地优先"局域网模式仅在引擎实现或兼容该开关时生效）；更新失败自动回滚，并可一键恢复内置兼容引擎。
 
 ## 目录结构

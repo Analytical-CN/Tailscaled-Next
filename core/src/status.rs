@@ -33,11 +33,33 @@ pub struct Verdict {
     pub hint: &'static str,
 }
 
+/// Warnings that are expected on rooted Android when Tailscale tries to read
+/// /etc/resolv.conf (which does not exist on Android). The daemon also heals
+/// the underlying `accept-dns` preference, so these must not be shown as a
+/// connection failure.
+pub fn health_is_benign(h: &str) -> bool {
+    let l = h.to_ascii_lowercase();
+    l.contains("/etc/resolv.conf") || l.contains("fetch the dns configuration")
+}
+
 fn health_is_network(h: &str) -> bool {
     let l = h.to_ascii_lowercase();
-    ["derp", "network", "dns", "connection", "controller", "internet", "unreachable", "dial", "stun", "udp"]
-        .iter()
-        .any(|k| l.contains(k))
+    [
+        "derp",
+        "network is unreachable",
+        "is having network issues",
+        "controller",
+        "connection",
+        "no route",
+        "internet",
+        "unreachable",
+        "dial",
+        "stun",
+        "udp",
+        "timeout",
+    ]
+    .iter()
+    .any(|k| l.contains(k))
 }
 
 pub fn classify(c: &Ctx) -> Verdict {
@@ -91,13 +113,13 @@ pub fn classify(c: &Ctx) -> Verdict {
                     if c.auth_enabled && c.helper_installed {
                         "设备密钥已到期，后台将自动使用已保存的账户重新登录".into()
                     } else {
-                        "设备密钥已到期，请打开登录助手完成一次 Microsoft 登录".into()
+                        "设备密钥已到期，请打开登录助手完成一次登录".into()
                     },
                     if c.auth_enabled && c.helper_installed { "wait" } else { "login" },
                 );
             }
             if c.auth_state == "attempting" {
-                return v("needs-login", "degraded", "正在自动恢复登录…", "正在使用已保存的 Microsoft 账户静默重新登录，请稍候".into(), "wait");
+                return v("needs-login", "degraded", "正在自动恢复登录…", "正在使用已保存的账户静默重新登录，请稍候".into(), "wait");
             }
             if c.auth_enabled && c.helper_installed && c.auth_state != "failed" && c.auth_attempts < 3 {
                 return v("needs-login", "degraded", "登录已过期", "检测到登录会话已过期，后台将自动恢复登录".into(), "wait");
@@ -107,9 +129,9 @@ pub fn classify(c: &Ctx) -> Verdict {
             } else if !c.helper_installed {
                 "未安装登录助手，请重新安装模块以启用自动恢复，或手动打开 Tailscale 登录页".to_string()
             } else if !c.auth_error.is_empty() {
-                format!("自动登录未成功（{}）。请点“登录”打开登录助手，用已保存的 Microsoft 账户完成一次认证", c.auth_error)
+                format!("自动登录未成功（{}）。请点“登录”打开登录助手完成一次登录", c.auth_error)
             } else {
-                "自动登录未成功，请点“登录”打开登录助手完成一次 Microsoft 登录".to_string()
+                "自动登录未成功，请点“登录”打开登录助手完成一次登录".to_string()
             };
             v("needs-login", "degraded", "需要重新登录", detail, "login")
         }
@@ -284,13 +306,14 @@ pub fn collect() -> Value {
         })
     });
 
+    let effective_health: Vec<String> = health_list.iter().filter(|h| !health_is_benign(h)).cloned().collect();
     let ctx = Ctx {
         enabled,
         wanted,
         supervisor_alive,
         tailscaled_alive,
         backend: backend.as_deref(),
-        health: &health_list,
+        health: &effective_health,
         auth_state: &auth_state,
         auth_enabled,
         helper_installed,
@@ -326,8 +349,11 @@ pub fn collect() -> Value {
             diag("native-address-missing", "warning", "Tailscale 地址未出现在网卡上");
         }
     }
-    if !health_list.is_empty() {
-        diag("upstream-health", "warning", health_list.first().map(String::as_str).unwrap_or(""));
+    if !effective_health.is_empty() {
+        diag("upstream-health", "warning", effective_health.first().map(String::as_str).unwrap_or(""));
+    }
+    if health_list.iter().any(|h| health_is_benign(h)) {
+        diag("android-dns-config", "info", "已忽略 Android 不支持的系统 DNS 配置提示");
     }
     match backend.as_deref() {
         Some("NeedsLogin") => diag("login-required", "warning", if auth_state == "attempting" { "正在自动恢复登录" } else { "登录会话已过期" }),
@@ -608,6 +634,9 @@ mod tests {
         let mut c = base();
         c.health = &h2;
         assert_eq!(classify(&c).verdict, "degraded");
+        assert!(health_is_benign("Tailscale failed to fetch the DNS configuration of your device: open /etc/resolv.conf: no such file or directory"));
+        assert!(health_is_benign("open /etc/resolv.conf: no such file or directory"));
+        assert!(!health_is_benign("not connected to home DERP"));
     }
 
     #[test]

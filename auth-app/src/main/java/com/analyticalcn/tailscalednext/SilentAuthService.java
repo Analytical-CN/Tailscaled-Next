@@ -16,6 +16,9 @@ import android.view.Gravity;
 import android.view.WindowManager;
 import android.webkit.WebView;
 
+import java.util.ArrayList;
+import java.util.List;
+
 /**
  * Foreground service that keeps the auth helper process alive after the user
  * binds their Microsoft session once, and performs silent re-auth on demand by
@@ -26,7 +29,8 @@ public class SilentAuthService extends Service {
     private static final String CHANNEL_IDLE = "tsnext_auth_idle";
     private static final String CHANNEL_RUN = "tsnext_auth_run";
     private static final int NOTIFY_ID = 4101;
-    private static final long TIMEOUT_MS = 80_000;
+    private static final long TIMEOUT_MS = 25_000;
+    private static final String[] DEFAULT_PROVIDERS = {"microsoft", "google", "github"};
 
     private static volatile SilentAuthService instance;
 
@@ -37,6 +41,10 @@ public class SilentAuthService extends Service {
     private AuthWeb.Bridge bridge;
     private boolean attached;
     private volatile boolean authActive;
+    private final List<String> providers = new ArrayList<>();
+    private int providerIndex = 0;
+    private String pendingUrl = "";
+    private AuthWeb.BaseClient client;
 
     private final Runnable timeout = new Runnable() {
         @Override
@@ -46,13 +54,13 @@ public class SilentAuthService extends Service {
         }
     };
 
-    public static void trigger(String url) {
+    public static void trigger(String url, String providersCsv) {
         SilentAuthService svc = instance;
         if (svc == null) {
             Log.w(TAG, "trigger ignored: helper service not running");
             return;
         }
-        svc.beginAuth(url);
+        svc.beginAuth(url, providersCsv);
     }
 
     public static void cancelAuth() {
@@ -125,20 +133,43 @@ public class SilentAuthService extends Service {
         }
         String url = intent != null ? intent.getStringExtra("auth_url") : null;
         if (url != null && !url.isEmpty()) {
-            beginAuth(url);
+            beginAuth(url, intent.getStringExtra("providers"));
         } else {
             Log.i(TAG, "helper service persistent and idle");
         }
         return START_STICKY;
     }
 
-    private void beginAuth(final String url) {
+    private void beginAuth(final String url, String providersCsv) {
+        providers.clear();
+        if (providersCsv != null && !providersCsv.isEmpty()) {
+            for (String raw : providersCsv.split(",")) {
+                String p = raw.trim().toLowerCase();
+                if (("microsoft".equals(p) || "google".equals(p) || "github".equals(p)) && !providers.contains(p)) {
+                    providers.add(p);
+                }
+            }
+        }
+        if (providers.isEmpty()) {
+            for (String p : DEFAULT_PROVIDERS) providers.add(p);
+        }
+        pendingUrl = url;
+        providerIndex = 0;
+        updateNotification("Tailscaled Next", "正在使用已保存的账户自动恢复登录…", CHANNEL_RUN);
+        Log.i(TAG, "silent auth requested; providers=" + providers);
+        startAttempt();
+    }
+
+    private void startAttempt() {
+        if (providerIndex >= providers.size()) {
+            completeAuth("needs-credentials");
+            return;
+        }
         handler.removeCallbacks(timeout);
         authActive = true;
-        updateNotification("Tailscaled Next", "正在使用已保存的账户自动恢复登录…", CHANNEL_RUN);
         handler.postDelayed(timeout, TIMEOUT_MS);
-        Log.i(TAG, "silent auth requested");
-        openHidden(url);
+        Log.i(TAG, "trying provider: " + providers.get(providerIndex));
+        openHidden(pendingUrl);
     }
 
     private void openHidden(final String url) {
@@ -149,7 +180,7 @@ public class SilentAuthService extends Service {
                     if (webView == null) {
                         webView = AuthWeb.create(SilentAuthService.this);
                         windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
-                        final AuthWeb.BaseClient client = new AuthWeb.BaseClient(null, null);
+                        client = new AuthWeb.BaseClient(null, null);
                         client.onDone = new Runnable() {
                             @Override
                             public void run() {
@@ -159,7 +190,7 @@ public class SilentAuthService extends Service {
                                 handler.post(new Runnable() {
                                     @Override
                                     public void run() {
-                                        completeAuth(reason);
+                                        handlePageDone(reason);
                                     }
                                 });
                             }
@@ -188,8 +219,10 @@ public class SilentAuthService extends Service {
                             Log.w(TAG, "no window manager; loading unattached WebView");
                         }
                     }
-                    if (webView.getWebViewClient() instanceof AuthWeb.BaseClient) {
-                        ((AuthWeb.BaseClient) webView.getWebViewClient()).done.set(false);
+                    if (client != null) {
+                        client.provider = providers.get(Math.min(providerIndex, providers.size() - 1));
+                        client.done.set(false);
+                        client.lastReason = "";
                     }
                     webView.evaluateJavascript("window.__tsnextSilentMode = true;", null);
                     webView.loadUrl(url);
@@ -199,6 +232,16 @@ public class SilentAuthService extends Service {
                 }
             }
         });
+    }
+
+    private void handlePageDone(final String reason) {
+        if ("needs-credentials".equals(reason) && providerIndex + 1 < providers.size()) {
+            providerIndex++;
+            Log.i(TAG, "no saved session for provider; trying next: " + providers.get(providerIndex));
+            startAttempt();
+            return;
+        }
+        completeAuth(reason);
     }
 
     private void completeAuth(final String reason) {
@@ -213,7 +256,7 @@ public class SilentAuthService extends Service {
         if ("timeout".equals(reason)) {
             updateNotification("Tailscaled Next 登录助手", "自动恢复超时，等待下次重试", CHANNEL_IDLE);
         } else if ("needs-credentials".equals(reason)) {
-            updateNotification("Tailscaled Next 登录助手", "需要手动登录：请打开登录助手完成一次 Microsoft 登录", CHANNEL_IDLE);
+            updateNotification("Tailscaled Next 登录助手", "需要手动登录：请打开登录助手完成一次登录", CHANNEL_IDLE);
         } else if ("cancelled".equals(reason)) {
             updateNotification("Tailscaled Next 登录助手", "自动恢复已取消", CHANNEL_IDLE);
         } else if ("success".equals(reason)) {

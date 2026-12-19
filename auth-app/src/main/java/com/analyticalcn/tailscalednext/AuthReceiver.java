@@ -21,7 +21,8 @@ public class AuthReceiver extends BroadcastReceiver {
             Log.w(AuthWeb.TAG, "trigger without auth_url");
             return;
         }
+        String providers = intent.getStringExtra("providers");
         Log.i(AuthWeb.TAG, "trigger broadcast received");
-        SilentAuthService.trigger(url);
+        SilentAuthService.trigger(url, providers);
     }
 }
