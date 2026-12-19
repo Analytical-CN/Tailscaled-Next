@@ -73,6 +73,27 @@ pub fn pid_alive(pid: i32) -> bool {
     !matches!(state, 'Z' | 'X' | 'x' | '\0' | ' ')
 }
 
+/// First live PID whose /proc/<pid>/comm matches `name` (for adbd status).
+pub fn pid_of_comm(name: &str) -> Option<i32> {
+    let rd = fs::read_dir("/proc").ok()?;
+    for entry in rd.flatten() {
+        let fname = entry.file_name();
+        let s = fname.to_string_lossy();
+        if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let Ok(comm) = fs::read_to_string(entry.path().join("comm")) else { continue };
+        if comm.trim() == name {
+            if let Ok(pid) = s.parse::<i32>() {
+                if pid_alive(pid) {
+                    return Some(pid);
+                }
+            }
+        }
+    }
+    None
+}
+
 pub fn redact_line(line: &str) -> String {
     let lowered = line.to_ascii_lowercase();
     let sensitive_patterns = [

@@ -32,6 +32,7 @@
 - **用户空间模式可用（Rust 转发桥）**：`MODE=userspace` 时 `tailscaled` 以 `--tun=userspace-networking --socks5-server` 运行，自研 `nextd _tun-bridge` 子进程建 TUN、把 `100.64.0.0/10` 路由（table 52，rule 5270，metric 5）接进来并在本地转成 SOCKS5 连接；桥退出自动删路由/网卡，崩溃由 `nextd` 看门狗 1–60 s 退避重启；配置改动可热切换模式（守护重载并重启运行时）。
 - **稳定与自愈**：SIGCHLD 事件驱动 + 10 s 健康巡查；tailscaled 崩溃 1–60 s 退避重启；web 面板自动拉起；Android 无 `/etc/resolv.conf` 时自动关闭 `accept-dns`，不再误报网络异常。
 - **旧状态复用**：首次启动自动复制旧 `kernelsu-tailscaled` 的 `tailscaled.state`，沿用原节点身份与 IP；旧数据不删，可回滚。
+- **维持 ADB 调试（可选，默认关闭）**：在设置页开启后，守护让 adbd 固定在设定端口（默认 `5354`）TCP 监听；重启或系统停掉 adbd 后自动恢复（2–60 s 退避重试）；不写入密钥、不自动配对，首次连接仍由系统弹窗授权；关闭时清除端口并重启 adbd。
 - **隐藏登录助手**：默认无桌面图标、无最近任务；WebUI「打开登录助手」通过 root 显式启动；若 ROM 拦截后台拉起，会临时显示桌面图标兜底，打开后自动收起。
 
 ## 安装
@@ -62,7 +63,7 @@
 
 - **状态**：结论卡 + 原因 + 主操作（打开面板 / 重启 / 登录 / 启动）、自动恢复登录卡（状态 / 重试 / 打开助手）、连接信息（设备名、tailnet、在线节点、密钥到期、局域网模式、引擎版本）。
 - **引擎**：当前/内置/最新/待应用版本，检查更新、下载并校验、应用并重启、恢复内置引擎。
-- **设置**：局域网访问模式、自动恢复登录开关、服务控制（重启/停止/禁用/启用）、详细诊断与日志（慢路径检查收在这里）、关于卡（版本、作者、GitHub、AGPL-3.0、致谢）。
+- **设置**：局域网访问模式、自动恢复登录开关、维持 ADB 调试（开关 / 端口 / 连接命令复制）、服务控制（重启/停止/禁用/启用）、详细诊断与日志（慢路径检查收在这里）、关于卡（版本、作者、GitHub、AGPL-3.0、致谢）。
 
 ## 命令与数据
 
@@ -74,12 +75,30 @@ $M web-ensure      # 确保 127.0.0.1:8088 就绪并返回 JSON
 $M auth-retry      # 立即重试自动恢复
 $M auth-open       # 打开登录助手
 $M auth-url        # 当前登录链接（JSON）
+$M adbd-on|adbd-off
+$M adbd-port <端口>  # 1024–65535；已开启时立即应用
 $M engine-status|engine-check|engine-prepare|engine-apply|engine-reset
 $M logs            # 脱敏日志（含 tun-bridge.log）
 $M diagnostics     # 详细诊断（慢路径）
 ```
 
-数据目录 `/data/adb/tailscaled-next`：`tailscaled.state`、`config/module.conf`、`config/next-settings.json`、`config/lan-mode`、`logs/`（`nextd.log` / `tailscaled.log` / `tun-bridge.log` / `web.log`）、`run/`、`engines/`、`engine-current` 等。配置文件格式与旧模块兼容；`status` 里 `userspaceTun` 字段给出桥的运行状态、TUN 名、路由与 PID。
+数据目录 `/data/adb/tailscaled-next`：`tailscaled.state`、`config/module.conf`、`config/next-settings.json`、`config/lan-mode`、`logs/`（`nextd.log` / `tailscaled.log` / `tun-bridge.log` / `web.log`）、`run/`、`engines/`、`engine-current` 等。配置文件格式与旧模块兼容；`status` 里 `userspaceTun` 字段给出桥的运行状态、TUN 名、路由与 PID，`adbd` 字段给出 `enabled / port / listening / state / pid / connectCommand / lastError`。
+
+## 维持 ADB 调试（可选，默认关闭）
+
+在 WebUI「设置 → 维持 ADB 调试」打开开关，或使用命令：
+
+```sh
+$M adbd-on           # 开启维持，必要时设置 service.adb.tcp.port 并重启 adbd
+$M adbd-port 5354    # 保存端口（1024–65535）；已开启时立即应用
+$M adbd-off          # 关闭维持：清除 TCP 端口并重启 adbd
+```
+
+- 守护每 10 s 读 `/proc/net/tcp`、`/proc/net/tcp6` 判断目标端口是否在 LISTEN（不建连接、不额外起 shell）；未监听时按需 `setprop service.adb.tcp.port <端口>` 并执行 `setprop ctl.restart adbd`（服务被停用则以 `ctl.start adbd` 兜底），失败按 2–60 s 退避重试。
+- 端口已在监听且属性一致时**不重启** adbd，开启开关通常不打断当前 adb 会话；改端口或从停用恢复会短暂重启 adbd，USB / 无线 adb 会自动重连。
+- **授权边界**：adbd 监听所有网络接口，访问受 adbd RSA 授权保护；本模块不会写入 `/data/misc/adb/adb_keys`、不自动点授权弹窗、不执行无线调试配对（`adb pair`）。首次连接请在设备上点「允许」。
+- `status.adbd`：`{enabled, port, listening, state, pid, ipv4, connectCommand, lastError}`；诊断项 `adbd-not-listening`（已开启但未监听，warning）与 `adbd-listening-external`（未开启但端口被外部开启，info）。
+- 与其它会修改 adbd 端口的脚本/模块共用时避免同时作为写者（会互相重启 adbd）。
 
 ## 用户空间模式（Rust 转发桥）
 
@@ -117,8 +136,8 @@ SOCKS_LISTEN=127.0.0.1:1055
 ```sh
 # 依赖：Rust 1.100 + aarch64-linux-android target + Android NDK + JDK17 + Android build-tools + Node
 bash scripts/build.sh          # 产物 build/Tailscaled-Next-beta1001.zip
-(cd core && cargo test)        # Rust 单测 21 条（控制面 14 + 转发桥 7）
-node --test tests/*.test.mjs   # WebUI/模块/多提供方/DNS/隐藏/品牌/转发桥断言 20 条
+(cd core && cargo test)        # Rust 单测 26 条（控制面 19 + 转发桥 7）
+node --test tests/*.test.mjs   # WebUI/模块/多提供方/DNS/隐藏/品牌/转发桥/adbd 断言 25 条
 bash scripts/deploy.sh         # 热部署到 USB 设备（默认 HA2A00BA）
 bash scripts/rollback.sh       # 回滚到 kernelsu-tailscaled
 ```

@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::{config, engine, health, localapi, paths, util};
+use crate::{adbd, config, engine, health, localapi, paths, util};
 
 static SIG_PIPE_WR: AtomicI32 = AtomicI32::new(-1);
 
@@ -274,6 +274,12 @@ struct Daemon {
     tun_bridge_args: String,
     tun_backoff_secs: u64,
     tun_next_restart_at: u64,
+    adbd_state: String,
+    adbd_last_error: String,
+    adbd_next_check_at: u64,
+    adbd_backoff_secs: u64,
+    adbd_last_apply_at: u64,
+    adbd_pid: i32,
 }
 
 impl Daemon {
@@ -287,6 +293,11 @@ impl Daemon {
             "daemonStartedAt": self.daemon_started_at,
             "webPid": self.web_pid,
             "tunBridgePid": self.tun_bridge_pid,
+            "adbd": {
+                "state": self.adbd_state,
+                "lastError": self.adbd_last_error,
+                "pid": self.adbd_pid,
+            },
             "auth": self.auth.to_json(),
         });
         let _ = util::write_private(&paths::runtime_file(), runtime.to_string().as_bytes());
@@ -1199,6 +1210,75 @@ impl Daemon {
                 self.write_runtime();
                 json!({"ok": true, "message": if on { "已开启自动恢复登录" } else { "已关闭自动恢复登录" }})
             }
+            "adbd-on" => {
+                if let Err(e) = config::save_adbd_keep(true) {
+                    return json!({"ok": false, "message": e});
+                }
+                self.cfg.adbd_keep = true;
+                self.adbd_state = "starting".into();
+                self.adbd_last_error.clear();
+                self.adbd_last_apply_at = 0;
+                self.adbd_next_check_at = 0;
+                self.adbd_backoff_secs = 2;
+                self.adbd_pid = 0;
+                self.next_health_at = util::now_secs();
+                self.write_runtime();
+                json!({
+                    "ok": true,
+                    "message": format!("已开启维持 ADB 调试：adbd 将监听端口 {}（如需重启 adbd，当前 adb 连接会短暂断开并自动重连）", self.cfg.adbd_port),
+                    "adbdPort": self.cfg.adbd_port
+                })
+            }
+            "adbd-off" => {
+                if let Err(e) = config::save_adbd_keep(false) {
+                    return json!({"ok": false, "message": e});
+                }
+                let now = util::now_secs();
+                self.cfg.adbd_keep = false;
+                self.adbd_last_error.clear();
+                self.adbd_last_apply_at = 0;
+                self.adbd_backoff_secs = 2;
+                let prop = adbd::current_port_prop().unwrap_or_default();
+                if adbd::listening(self.cfg.adbd_port) || !prop.trim().is_empty() {
+                    self.adbd_state = "stopping".into();
+                    self.adbd_next_check_at = now + 1;
+                    self.next_health_at = now;
+                    self.write_runtime();
+                    json!({"ok": true, "message": "已关闭维持 ADB 调试，正在停止 TCP 调试监听（adbd 将重启）"})
+                } else {
+                    self.adbd_state = "off".into();
+                    self.adbd_next_check_at = 0;
+                    self.write_runtime();
+                    json!({"ok": true, "message": "已关闭维持 ADB 调试"})
+                }
+            }
+            "adbd-port" => {
+                let raw = value.get("arg").and_then(Value::as_str).unwrap_or("");
+                let port = match config::parse_adbd_port(raw) {
+                    Ok(p) => p,
+                    Err(e) => return json!({"ok": false, "message": e}),
+                };
+                if let Err(e) = config::save_adbd_port(port) {
+                    return json!({"ok": false, "message": e});
+                }
+                let changed = self.cfg.adbd_port != port;
+                self.cfg.adbd_port = port;
+                let now = util::now_secs();
+                if self.cfg.adbd_keep {
+                    if changed {
+                        self.adbd_state = "starting".into();
+                        self.adbd_last_error.clear();
+                        self.adbd_last_apply_at = 0;
+                        self.adbd_backoff_secs = 2;
+                    }
+                    self.adbd_next_check_at = 0;
+                    self.next_health_at = now;
+                    self.write_runtime();
+                    json!({"ok": true, "message": format!("已保存 ADB 端口 {}，正在应用", port), "adbdPort": port})
+                } else {
+                    json!({"ok": true, "message": format!("已保存 ADB 端口 {}（开启“维持 ADB 调试”后生效）", port), "adbdPort": port})
+                }
+            }
             "auth-retry" => {
                 self.auth.attempts = 0;
                 self.auth.state = "idle".into();
@@ -1275,6 +1355,126 @@ impl Daemon {
         let _ = writer.flush();
     }
 
+    /// Keep adbd listening on the configured TCP port when enabled.
+    /// States: off -> starting (apply + settle) -> ok, failures retry 2..60 s.
+    /// `stopping` is the one-shot disable path (clears the property + restarts
+    /// adbd), then settles back to `off`.
+    fn adbd_tick(&mut self, now: u64) {
+        if !self.cfg.adbd_keep {
+            if self.adbd_state == "stopping" {
+                let listening = adbd::listening(self.cfg.adbd_port);
+                if !listening && self.adbd_last_apply_at > 0 {
+                    self.adbd_state = "off".into();
+                    self.adbd_last_error.clear();
+                    self.adbd_next_check_at = 0;
+                    self.adbd_backoff_secs = 2;
+                    self.adbd_pid = 0;
+                    log_info(&format!("adbd tcp listener stopped (port {})", self.cfg.adbd_port));
+                    self.write_runtime();
+                    return;
+                }
+                if listening && self.adbd_last_apply_at > 0 && now < self.adbd_last_apply_at.saturating_add(4) {
+                    self.adbd_next_check_at = now + 2;
+                    return;
+                }
+                if self.adbd_next_check_at > now {
+                    return;
+                }
+                match adbd::stop_tcp() {
+                    Ok(()) => {
+                        self.adbd_last_apply_at = now;
+                        self.adbd_next_check_at = now + 2;
+                        if !adbd::listening(self.cfg.adbd_port) {
+                            self.adbd_state = "off".into();
+                            self.adbd_last_error.clear();
+                            self.adbd_next_check_at = 0;
+                            self.adbd_backoff_secs = 2;
+                            self.adbd_pid = 0;
+                            log_info(&format!("adbd tcp listener stopped (port {})", self.cfg.adbd_port));
+                        }
+                    }
+                    Err(e) => {
+                        let err = util::redact_line(&e);
+                        self.adbd_backoff_secs = (self.adbd_backoff_secs * 2).clamp(2, 60);
+                        self.adbd_last_error = err.clone();
+                        self.adbd_next_check_at = now + self.adbd_backoff_secs;
+                        log_error(&format!("adbd stop failed: {err} (retry in {}s)", self.adbd_backoff_secs));
+                    }
+                }
+                self.write_runtime();
+                return;
+            }
+            if self.adbd_state != "off" {
+                self.adbd_state = "off".into();
+                self.adbd_last_error.clear();
+                self.adbd_next_check_at = 0;
+                self.adbd_backoff_secs = 2;
+                self.adbd_pid = 0;
+                self.write_runtime();
+            }
+            return;
+        }
+        if self.adbd_next_check_at > now {
+            return;
+        }
+        if adbd::listening(self.cfg.adbd_port) {
+            let mut dirty = false;
+            if self.adbd_state != "ok" {
+                log_info(&format!("adbd listening on tcp port {} (maintained)", self.cfg.adbd_port));
+                self.adbd_state = "ok".into();
+                self.adbd_last_error.clear();
+                self.adbd_backoff_secs = 2;
+                dirty = true;
+            }
+            let pid = util::pid_of_comm("adbd").unwrap_or(0);
+            if pid != self.adbd_pid {
+                self.adbd_pid = pid;
+                dirty = true;
+            }
+            if dirty {
+                self.write_runtime();
+            }
+            self.adbd_next_check_at = now + 10;
+            return;
+        }
+        if self.adbd_state == "starting" && self.adbd_last_apply_at > 0 {
+            if now < self.adbd_last_apply_at.saturating_add(4) {
+                self.adbd_next_check_at = now + 2;
+                return;
+            }
+            let err = format!("adbd 未在端口 {} 监听", self.cfg.adbd_port);
+            self.adbd_backoff_secs = (self.adbd_backoff_secs * 2).clamp(2, 60);
+            self.adbd_state = "failed".into();
+            self.adbd_last_error = err.clone();
+            self.adbd_next_check_at = now + self.adbd_backoff_secs;
+            log_error(&format!("adbd keep failed: {err} (retry in {}s)", self.adbd_backoff_secs));
+            self.write_runtime();
+            return;
+        }
+        let prev = self.adbd_state.clone();
+        match adbd::apply(self.cfg.adbd_port) {
+            Ok(()) => {
+                self.adbd_state = "starting".into();
+                self.adbd_last_error.clear();
+                self.adbd_last_apply_at = now;
+                self.adbd_next_check_at = now + 2;
+                self.adbd_pid = util::pid_of_comm("adbd").unwrap_or(0);
+                log_info(&format!("adbd apply requested on tcp port {}", self.cfg.adbd_port));
+            }
+            Err(e) => {
+                let err = util::redact_line(&e);
+                self.adbd_backoff_secs = (self.adbd_backoff_secs * 2).clamp(2, 60);
+                self.adbd_state = "failed".into();
+                self.adbd_last_error = err.clone();
+                self.adbd_next_check_at = now + self.adbd_backoff_secs;
+                if prev != "failed" {
+                    log_error(&format!("adbd keep failed: {err} (retry in {}s)", self.adbd_backoff_secs));
+                }
+            }
+        }
+        self.write_runtime();
+    }
+
     fn check_children(&mut self) {
         let now = util::now_secs();
         if let Some(child) = self.tailscaled.as_mut() {
@@ -1342,6 +1542,8 @@ impl Daemon {
             self.next_health_at = now + 5;
             return;
         }
+        // adbd maintenance is independent of the Tailscale backend state.
+        self.adbd_tick(now);
         // Ensure tailscaled is running with bounded restart backoff.
         if self.tailscaled.is_none() {
             if self.next_restart_at == 0 {
@@ -1447,6 +1649,9 @@ impl Daemon {
         if self.tun_next_restart_at > now {
             next = next.min(self.tun_next_restart_at);
         }
+        if self.adbd_next_check_at > 0 {
+            next = next.min(self.adbd_next_check_at);
+        }
         self.next_health_at = next;
     }
 
@@ -1459,6 +1664,9 @@ impl Daemon {
             }
             if self.tun_next_restart_at > 0 && self.tun_next_restart_at < deadline {
                 deadline = self.tun_next_restart_at.max(now + 1);
+            }
+            if self.adbd_next_check_at > 0 && self.adbd_next_check_at < deadline {
+                deadline = self.adbd_next_check_at.max(now + 1);
             }
             let timeout_ms = ((deadline.saturating_sub(now)) * 1000).clamp(20, 10_000) as i32;
             let mut fds = [
@@ -1501,6 +1709,7 @@ impl Daemon {
             if now2 >= self.next_health_at
                 || (self.next_restart_at > 0 && now2 >= self.next_restart_at)
                 || (self.tun_next_restart_at > 0 && now2 >= self.tun_next_restart_at)
+                || (self.adbd_next_check_at > 0 && now2 >= self.adbd_next_check_at)
             {
                 self.tick();
             }
@@ -1609,6 +1818,12 @@ pub fn run(boot: bool) -> i32 {
         tun_bridge_args: String::new(),
         tun_backoff_secs: 1,
         tun_next_restart_at: 0,
+        adbd_state: "off".into(),
+        adbd_last_error: String::new(),
+        adbd_next_check_at: 0,
+        adbd_backoff_secs: 2,
+        adbd_last_apply_at: 0,
+        adbd_pid: 0,
     };
     if boot && enabled {
         d.set_wanted(true);
@@ -1700,10 +1915,18 @@ fn ensure_daemon() -> Result<(), String> {
 }
 
 pub fn send_cmd(cmd: &str, timeout_ms: u64) -> Result<Value, String> {
+    send_cmd_arg(cmd, None, timeout_ms)
+}
+
+pub fn send_cmd_arg(cmd: &str, arg: Option<&str>, timeout_ms: u64) -> Result<Value, String> {
     let mut stream = UnixStream::connect(paths::control_sock()).map_err(|e| format!("连接守护进程失败：{e}"))?;
     let _ = stream.set_read_timeout(Some(Duration::from_millis(timeout_ms)));
     let _ = stream.set_write_timeout(Some(Duration::from_millis(1000)));
-    let req = json!({"cmd": cmd}).to_string();
+    let mut req = json!({"cmd": cmd});
+    if let Some(a) = arg {
+        req["arg"] = json!(a);
+    }
+    let req = req.to_string();
     stream.write_all(format!("{req}\n").as_bytes()).map_err(|e| e.to_string())?;
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
@@ -1722,7 +1945,7 @@ pub fn cli_command(cmd: &str, extra: Option<&str>) -> i32 {
         "restart" | "start" | "stop" | "enable" | "disable" | "toggle" | "lan-auto" | "lan-local" | "lan-tailscale" => (40_000, false),
         "web-ensure" | "web-restart" => (15_000, true),
         "auth-url" => (15_000, true),
-        "auth-open" | "auth-retry" | "auto-auth-on" | "auto-auth-off" | "migrate-state" | "shutdown" | "ping" => (20_000, false),
+        "auth-open" | "auth-retry" | "auto-auth-on" | "auto-auth-off" | "adbd-on" | "adbd-off" | "adbd-port" | "migrate-state" | "shutdown" | "ping" => (20_000, false),
         _ => {
             eprintln!("未知命令：{cmd}");
             return 2;
@@ -1732,8 +1955,7 @@ pub fn cli_command(cmd: &str, extra: Option<&str>) -> i32 {
         eprintln!("{e}");
         return 1;
     }
-    let _ = extra;
-    match send_cmd(cmd, timeout) {
+    match send_cmd_arg(cmd, extra.map(str::trim).filter(|s| !s.is_empty()), timeout) {
         Ok(resp) => {
             let ok = resp.get("ok").and_then(Value::as_bool).unwrap_or(false);
             if structured && ok {

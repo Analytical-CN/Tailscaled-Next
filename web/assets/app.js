@@ -1,5 +1,8 @@
 import {
   COMMANDS,
+  adbdConnectCommand,
+  adbdPortCommand,
+  adbdSummary,
   authSummary,
   engineSourceLabel,
   expiryText,
@@ -273,6 +276,45 @@ function renderSettingsPage() {
   settingsAuth.appendChild(makeButton("打开登录助手", "auth-open"));
   settingsAuth.appendChild(makeButton("立即重试自动恢复", "auth-retry"));
 
+  // ADB maintenance
+  const adbd = status?.adbd || {};
+  const adbdOn = adbd.enabled === true;
+  const adbdSwitch = $("adbd-keep");
+  adbdSwitch.setAttribute("aria-checked", String(adbdOn));
+  adbdSwitch.disabled = busy || !status;
+  adbdSwitch.setAttribute("aria-label", adbdOn ? "关闭维持 ADB 调试" : "开启维持 ADB 调试");
+  const portInput = $("adbd-port");
+  if (document.activeElement !== portInput) portInput.value = String(adbd.port ?? 5354);
+  portInput.disabled = busy || !status;
+  const draftPort = String(portInput.value ?? "").trim();
+  const portApply = $("adbd-port-apply");
+  portApply.disabled = busy || !status || draftPort === String(adbd.port ?? 5354);
+  const adbdInfo = adbdSummary(status);
+  const adbdBadge = $("adbd-badge");
+  adbdBadge.textContent = adbdInfo.text;
+  adbdBadge.className = `pill ${adbdInfo.tone}`;
+  const adbdConnect = $("adbd-connect");
+  const adbdCmd = adbdConnectCommand(status);
+  if (adbdOn && adbdCmd) {
+    adbdConnect.hidden = false;
+    $("adbd-cmd").textContent = adbdCmd;
+    $("copy-adbd").disabled = busy;
+  } else {
+    adbdConnect.hidden = true;
+  }
+  const adbdHint = $("adbd-hint");
+  if (!adbdOn) {
+    adbdHint.textContent = "默认关闭。开启后守护会保持 adbd 在设定端口监听；关闭时会清除 TCP 端口并重启 adbd。";
+  } else if (adbd.state === "failed" && adbd.lastError) {
+    adbdHint.textContent = `最近一次恢复失败：${adbd.lastError}。守护会退避重试。`;
+  } else if (adbd.listening) {
+    adbdHint.textContent = `adbd 正在端口 ${adbd.port} 监听${adbd.pid ? `（PID ${adbd.pid}）` : ""}。首次连接需在设备上确认 RSA 授权。`;
+  } else if (adbd.state === "stopping") {
+    adbdHint.textContent = "正在停止 TCP 调试监听…";
+  } else {
+    adbdHint.textContent = `已开启，正在等待 adbd 在端口 ${adbd.port} 就绪…`;
+  }
+
   const service = $("service-actions");
   clearChildren(service);
   if (!status) return;
@@ -388,6 +430,13 @@ async function handleAction(action) {
   if (action === "disable" && !window.confirm("禁用 Tailscaled Next 会立即停止 Tailscale 服务，确定继续？")) return;
   if (action === "engine-apply" && !window.confirm("应用新引擎会重启 Tailscale 服务，失败会自动回滚。继续？")) return;
   if (action === "engine-reset" && !window.confirm("恢复内置兼容引擎并重启 Tailscale 服务？")) return;
+  if (action === "toggle-adbd") {
+    const turningOn = status?.adbd?.enabled !== true;
+    const text = turningOn
+      ? "开启维持 ADB 调试会设置 adbd TCP 端口；首次生效需要重启 adbd，当前 adb 连接会短暂断开并自动重连。继续？"
+      : "关闭维持 ADB 调试会清除 TCP 调试端口并重启 adbd，当前无线 adb 连接会断开。继续？";
+    if (!window.confirm(text)) return;
+  }
 
   busy = true;
   busyLabel = "";
@@ -404,6 +453,8 @@ async function handleAction(action) {
     "engine-apply": "正在应用引擎并重启…",
     "engine-reset": "正在恢复内置引擎…",
     "toggle-auto": "正在保存设置…",
+    "toggle-adbd": "正在更新 ADB 设置…",
+    "adbd-port": "正在应用 ADB 端口…",
   };
   busyLabel = labels[action] || "处理中…";
   setNotice(busyLabel);
@@ -429,6 +480,34 @@ async function handleAction(action) {
           setNotice("已复制 Tailscale IP");
         }
         return;
+      case "copy-adbd": {
+        const command = adbdConnectCommand(status);
+        if (!command) throw new Error("缺少本机 Tailscale IPv4，无法生成连接命令");
+        if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(command);
+        else throw new Error("剪贴板不可用");
+        setNotice("已复制 ADB 连接命令");
+        return;
+      }
+      case "toggle-adbd": {
+        const command = status?.adbd?.enabled === true ? "adbd-off" : "adbd-on";
+        const out = await run(COMMANDS[command], 12000);
+        setNotice(out.trim());
+        await loadStatus(false, true);
+        window.setTimeout(() => {
+          if (!busy) void loadStatus(false, true);
+        }, 2200);
+        return;
+      }
+      case "adbd-port": {
+        const command = adbdPortCommand($("adbd-port").value);
+        const out = await run(command, 12000);
+        setNotice(out.trim());
+        await loadStatus(false, true);
+        window.setTimeout(() => {
+          if (!busy) void loadStatus(false, true);
+        }, 2200);
+        return;
+      }
       case "toggle-auto": {
         const command = status?.auth?.enabled === false ? "auto-auth-on" : "auto-auth-off";
         const out = await run(COMMANDS[command], 10000);
@@ -533,6 +612,8 @@ function bindEvents() {
   });
   $("lan-apply").addEventListener("click", () => void handleAction("lan-apply"));
   $("auto-auth").addEventListener("click", () => void handleAction("toggle-auto"));
+  $("adbd-keep").addEventListener("click", () => void handleAction("toggle-adbd"));
+  $("adbd-port-apply").addEventListener("click", () => void handleAction("adbd-port"));
   $("load-diag").addEventListener("click", () => void loadOutput("diagnostics"));
   $("load-logs").addEventListener("click", () => void loadOutput("logs"));
   $("about-card")?.addEventListener("click", (event) => {

@@ -4,6 +4,26 @@ use std::fs;
 use crate::paths;
 
 pub const DEFAULT_AUTH_PACKAGE: &str = "com.analyticalcn.tailscalednext";
+/// adbd maintenance defaults: off by default (TCP adbd listens on all
+/// interfaces); port matches the project device's adb-over-TCP port.
+pub const DEFAULT_ADBD_PORT: u16 = 5354;
+pub const ADBD_MIN_PORT: u16 = 1024;
+pub const ADBD_MAX_PORT: u16 = 65535;
+
+pub fn parse_adbd_port(raw: &str) -> Result<u16, String> {
+    let s = raw.trim();
+    if s.is_empty()
+        || s.len() > 5
+        || !s.bytes().all(|b| b.is_ascii_digit())
+        || (s.len() > 1 && s.starts_with('0'))
+    {
+        return Err("ADB 端口无效：需为 1024–65535 的数字".into());
+    }
+    match s.parse::<u32>() {
+        Ok(p) if (ADBD_MIN_PORT as u32..=ADBD_MAX_PORT as u32).contains(&p) => Ok(p as u16),
+        _ => Err("ADB 端口无效：需为 1024–65535 的数字".into()),
+    }
+}
 pub const ALLOWED_PROVIDERS: [&str; 3] = ["microsoft", "google", "github"];
 
 pub fn parse_providers(value: Option<&Value>) -> Vec<String> {
@@ -37,6 +57,8 @@ pub struct Config {
     pub auto_auth: bool,
     pub auth_package: String,
     pub auth_providers: Vec<String>,
+    pub adbd_keep: bool,
+    pub adbd_port: u16,
 }
 
 impl Default for Config {
@@ -53,6 +75,8 @@ impl Default for Config {
             auto_auth: true,
             auth_package: DEFAULT_AUTH_PACKAGE.into(),
             auth_providers: ALLOWED_PROVIDERS.iter().map(|s| s.to_string()).collect(),
+            adbd_keep: false,
+            adbd_port: DEFAULT_ADBD_PORT,
         }
     }
 }
@@ -199,7 +223,42 @@ pub fn load() -> Result<Config, String> {
     let text = fs::read_to_string(&path).map_err(|_| "Configuration file is missing".to_string())?;
     let mut cfg = parse(&text, lan_override.as_deref(), auto_auth, auth_pkg)?;
     cfg.auth_providers = parse_providers(settings.get("authProviders"));
+    apply_adbd_settings(&mut cfg, &settings);
     Ok(cfg)
+}
+
+fn apply_adbd_settings(cfg: &mut Config, settings: &Value) {
+    cfg.adbd_keep = settings.get("adbdKeep").and_then(Value::as_bool).unwrap_or(false);
+    cfg.adbd_port = settings
+        .get("adbdPort")
+        .and_then(Value::as_u64)
+        .filter(|p| (ADBD_MIN_PORT as u64..=ADBD_MAX_PORT as u64).contains(p))
+        .map(|p| p as u16)
+        .unwrap_or(DEFAULT_ADBD_PORT);
+}
+
+fn update_setting(key: &str, value: Value) -> Result<(), String> {
+    let path = paths::settings_file();
+    let mut settings: Value = fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_else(|| json!({}));
+    if !settings.is_object() {
+        settings = json!({});
+    }
+    settings[key] = value;
+    crate::util::write_private(&path, settings.to_string().as_bytes()).map_err(|e| format!("保存设置失败：{e}"))
+}
+
+pub fn save_adbd_keep(enabled: bool) -> Result<(), String> {
+    update_setting("adbdKeep", json!(enabled))
+}
+
+pub fn save_adbd_port(port: u16) -> Result<(), String> {
+    if !(ADBD_MIN_PORT..=ADBD_MAX_PORT).contains(&port) {
+        return Err("ADB 端口无效：需为 1024–65535 的数字".into());
+    }
+    update_setting("adbdPort", json!(port))
 }
 
 pub fn save_auto_auth(enabled: bool) -> Result<(), String> {
@@ -249,6 +308,29 @@ mod tests {
         assert_eq!(parse_providers(Some(&v)), vec!["google", "github"]);
         let empty = serde_json::json!([]);
         assert_eq!(parse_providers(Some(&empty)), vec!["microsoft", "google", "github"]);
+    }
+
+    #[test]
+    fn adbd_defaults_and_settings() {
+        let cfg = parse("MODE=native\n", None, false, "").unwrap();
+        assert!(!cfg.adbd_keep);
+        assert_eq!(cfg.adbd_port, DEFAULT_ADBD_PORT);
+        assert_eq!(parse_adbd_port("5354"), Ok(5354));
+        assert_eq!(parse_adbd_port(" 1024 "), Ok(1024));
+        assert_eq!(parse_adbd_port("65535"), Ok(65535));
+        assert!(parse_adbd_port("80").is_err());
+        assert!(parse_adbd_port("65536").is_err());
+        assert!(parse_adbd_port("05354").is_err());
+        assert!(parse_adbd_port("5354;reboot").is_err());
+        assert!(parse_adbd_port("").is_err());
+        let mut cfg = Config::default();
+        apply_adbd_settings(&mut cfg, &json!({"adbdKeep": true, "adbdPort": 12345}));
+        assert!(cfg.adbd_keep);
+        assert_eq!(cfg.adbd_port, 12345);
+        let mut cfg = Config::default();
+        apply_adbd_settings(&mut cfg, &json!({"adbdKeep": "yes", "adbdPort": 80}));
+        assert!(!cfg.adbd_keep);
+        assert_eq!(cfg.adbd_port, DEFAULT_ADBD_PORT);
     }
 
     #[test]

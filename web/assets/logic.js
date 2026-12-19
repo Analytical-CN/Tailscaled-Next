@@ -15,6 +15,9 @@ export const COMMANDS = {
   "auth-retry": `${NEXTD} auth-retry`,
   "auto-auth-on": `${NEXTD} auto-auth-on`,
   "auto-auth-off": `${NEXTD} auto-auth-off`,
+  "adbd-on": `${NEXTD} adbd-on`,
+  "adbd-off": `${NEXTD} adbd-off`,
+  "adbd-port": `${NEXTD} adbd-port`,
   "lan-auto": `${NEXTD} lan-auto`,
   "lan-local": `${NEXTD} lan-local`,
   "lan-tailscale": `${NEXTD} lan-tailscale`,
@@ -155,4 +158,30 @@ export function formatTime(epochSecs) {
   const d = new Date(epochSecs * 1000);
   const p = (n) => String(n).padStart(2, "0");
   return `${d.getMonth() + 1}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+export function adbdSummary(status) {
+  const a = status?.adbd || {};
+  if (a.enabled !== true) return { text: "未开启", tone: "idle" };
+  if (a.listening === true) return { text: `监听中 :${a.port ?? ""}`, tone: "ok" };
+  if (a.state === "failed") return { text: "恢复失败", tone: "bad" };
+  if (a.state === "stopping") return { text: "正在停止…", tone: "warn" };
+  return { text: "正在启动…", tone: "warn" };
+}
+
+export function adbdConnectCommand(status) {
+  const a = status?.adbd || {};
+  if (a.enabled !== true) return "";
+  const ip = status?.ipv4 || a.ipv4 || "";
+  const port = a.port || 5354;
+  if (!ip) return "";
+  return `adb connect ${ip}:${port}`;
+}
+
+export function adbdPortCommand(raw) {
+  const s = String(raw ?? "").trim();
+  if (!/^[0-9]+$/.test(s) || (s.length > 1 && s.startsWith("0"))) throw new Error("端口需为 1024–65535 的数字");
+  const n = Number(s);
+  if (!Number.isInteger(n) || n < 1024 || n > 65535) throw new Error("端口需为 1024–65535 的数字");
+  return `${COMMANDS["adbd-port"]} ${n}`;
 }

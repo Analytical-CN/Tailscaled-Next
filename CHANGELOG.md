@@ -47,11 +47,19 @@
 - **性能**：主循环从 5 ms 固定轮询改为 `poll(TUN, eventfd)` 事件驱动（泵线程、拨号线程在数据/结果到达时 eventfd 唤醒；信号处理不设 `SA_RESTART` 保证立即退出），并复用入站/接收缓冲；空闲 30 s 从 14 ticks / 5835 次自愿上下文切换降为 **0 ticks / 0 次**。
 - **修复**：事件驱动版空闲后首个新连接被误杀——循环在 `poll` 返回后仍使用睡眠前的时间戳，导致新流 `created_ms` 被回填、下一轮即被判“拨号超时”并复位；改为 `poll` 返回后刷新时间戳（真机 25 s/35 s 空闲后 10/10 连接成功，UDP 与自愈复测通过）。
 
+### 维持 ADB 调试（可选，默认关闭）
+
+- 新增可选的 adbd TCP 维持：命令 `adbd-on / adbd-off / adbd-port <端口>` 与 WebUI 设置页卡片；配置保存在 `next-settings.json`（`adbdKeep` 默认 false、`adbdPort` 默认 5354，范围 1024–65535）。
+- 守护每 10 s 读 `/proc/net/tcp{,6}` 判断监听（不建连接、不额外起 shell）；未监听时按需 `setprop service.adb.tcp.port <端口>` 并 `setprop ctl.restart adbd`（停用回落 `ctl.start adbd`），失败 2–60 s 退避重试；关闭时清除端口并重启 adbd 移除 TCP 监听。
+- 已在目标端口监听且属性一致时不重启 adbd；PID 缓存在 `runtime.json` 供状态查询，`status` 新增 `adbd{enabled,port,listening,state,pid,ipv4,connectCommand,lastError}`，诊断项 `adbd-not-listening` / `adbd-listening-external`。
+- 授权边界：不改 `adb_keys`、不自动点授权弹窗、不执行 `adb pair`；首次连接仍需系统 RSA 授权。不要与其它修改 adbd 端口的脚本同时作为写者。
+- 已知限制：Y700 实测；其它 ROM 的 `ctl.restart adbd` 行为未验证；系统关闭 USB 调试或拦截属性写入时进入 `failed` 退避。
+
 ### 打包与发行
 
 - 模块元数据：`updateJson` 指向本仓库 `update.json`；新增 `update.json` 更新通道。
 - 许可切换为 **AGPL-3.0-only**（`LICENSE`、`module.yaml`、关于卡、APK `assets/LICENSE`），第三方组件许可保留在 `NOTICE` / `Tailscale-LICENSE.txt`。
-- 新增构建/部署/回滚脚本与测试：Rust 13 条、Node 20 条。
+- 新增构建/部署/回滚脚本与测试：Rust 26 条、Node 25 条。
 - 登录助手 APK 随模块包分发，安装脚本与守护自动完成授权与豁免配置。
 
 ### 已知限制

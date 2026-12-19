@@ -1,3 +1,4 @@
+mod adbd;
 mod config;
 mod daemon;
 mod engine;
@@ -52,7 +53,7 @@ fn main() -> ExitCode {
         }
         "help" | "--help" | "-h" => {
             println!(
-                "Tailscaled Next nextd\n\n用法: nextd <command>\n  status               快速状态 JSON\n  logs                 查看脱敏日志\n  diagnostics          详细诊断（较慢）\n  restart|start|stop   服务生命周期\n  enable|disable|toggle\n  web-ensure|web-restart\n  lan-auto|lan-local|lan-tailscale\n  auto-auth-on|auto-auth-off|auth-retry|auth-open|auth-url\n  engine-status|engine-check|engine-prepare|engine-apply\n  boot|shutdown|version"
+                "Tailscaled Next nextd\n\n用法: nextd <command>\n  status               快速状态 JSON\n  logs                 查看脱敏日志\n  diagnostics          详细诊断（较慢）\n  restart|start|stop   服务生命周期\n  enable|disable|toggle\n  web-ensure|web-restart\n  lan-auto|lan-local|lan-tailscale\n  auto-auth-on|auto-auth-off|auth-retry|auth-open|auth-url\n  adbd-on|adbd-off|adbd-port <port>\n  engine-status|engine-check|engine-prepare|engine-apply\n  boot|shutdown|version"
             );
             ExitCode::SUCCESS
         }

@@ -126,6 +126,25 @@
           <div id="settings-auth-actions" class="actions compact"></div>
         </div>
 
+        <div class="card" id="adbd-card">
+          <div class="card-title">
+            <h2>维持 ADB 调试</h2>
+            <button id="adbd-keep" class="switch" type="button" role="switch" aria-checked="false" aria-label="开启维持 ADB 调试"><span></span></button>
+          </div>
+          <p class="muted small">让设备保持 TCP 调试监听；重启或系统关闭 adbd 后自动恢复。adbd 会监听所有网络接口，连接仍由系统 RSA 授权（首次连接请在设备上点“允许”）。</p>
+          <div class="adbd-row">
+            <label class="label" for="adbd-port">端口</label>
+            <input id="adbd-port" class="input" type="number" inputmode="numeric" min="1024" max="65535" step="1" value="5354" aria-label="ADB TCP 端口">
+            <button id="adbd-port-apply" class="btn small" type="button">保存端口</button>
+            <span id="adbd-badge" class="pill">—</span>
+          </div>
+          <div id="adbd-connect" class="adbd-connect" hidden>
+            <code id="adbd-cmd" class="mono">—</code>
+            <button id="copy-adbd" class="btn small" type="button" data-act="copy-adbd">复制</button>
+          </div>
+          <p id="adbd-hint" class="muted small"></p>
+        </div>
+
         <div class="card">
           <h2>服务控制</h2>
           <div id="service-actions" class="actions compact"></div>

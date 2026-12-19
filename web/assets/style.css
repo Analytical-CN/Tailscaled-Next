@@ -425,3 +425,23 @@ button.about-item:active { background: var(--accent-soft); transform: scale(0.99
 @media (prefers-reduced-motion: reduce) {
   button.about-item { transition: none; }
 }
+
+/* 维持 ADB 调试卡 */
+.adbd-row { display: flex; align-items: center; gap: 8px; margin: 10px 0 8px; flex-wrap: wrap; }
+.adbd-row .label { color: var(--muted); font-size: var(--fs-small); flex: 0 0 auto; }
+.input {
+  width: 96px; min-height: 36px; padding: 6px 10px;
+  border: 0; border-radius: 10px;
+  background: var(--card-2); color: var(--text);
+  box-shadow: inset 0 0 0 1px var(--line);
+  font: inherit; font-variant-numeric: tabular-nums;
+}
+.input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.input:disabled { opacity: 0.45; }
+.adbd-connect {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 9px 12px; margin: 8px 0 6px;
+  border-radius: 12px; background: var(--card-2);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.adbd-connect code { font-size: 12.5px; overflow-wrap: anywhere; min-width: 0; }

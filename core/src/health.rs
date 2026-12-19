@@ -46,10 +46,7 @@ pub fn iface_addrs(name: &str) -> Vec<String> {
     out
 }
 
-/// Detect a loopback IPv4 listener via /proc/net/tcp (no probe connection, so
-/// a stopped web panel costs nothing to report).
-pub fn tcp_listening(port: u16) -> bool {
-    let Ok(text) = fs::read_to_string("/proc/net/tcp") else { return false };
+fn parse_listening_port(text: &str, port: u16, loopback_only: bool) -> bool {
     let needle_port = format!(":{port:04X}");
     for line in text.lines().skip(1) {
         let cols: Vec<&str> = line.split_whitespace().collect();
@@ -58,11 +55,27 @@ pub fn tcp_listening(port: u16) -> bool {
         }
         let local = cols[1];
         let state = cols[3];
-        if state == "0A" && local.starts_with("0100007F") && local.ends_with(&needle_port) {
+        if state == "0A" && local.ends_with(&needle_port) && (!loopback_only || local.starts_with("0100007F")) {
             return true;
         }
     }
     false
+}
+
+/// Detect a loopback IPv4 listener via /proc/net/tcp (no probe connection, so
+/// a stopped web panel costs nothing to report).
+pub fn tcp_listening(port: u16) -> bool {
+    let Ok(text) = fs::read_to_string("/proc/net/tcp") else { return false };
+    parse_listening_port(&text, port, true)
+}
+
+/// True when a TCP listener exists on `port` on any address: IPv4 listeners
+/// appear in /proc/net/tcp and IPv6 (including v4-mapped, as adbd uses) in
+/// /proc/net/tcp6. Used for adbd maintenance without shelling out.
+pub fn tcp_listening_any(port: u16) -> bool {
+    ["/proc/net/tcp", "/proc/net/tcp6"]
+        .iter()
+        .any(|p| fs::read_to_string(p).map(|t| parse_listening_port(&t, port, false)).unwrap_or(false))
 }
 
 pub fn package_installed(pkg: &str) -> bool {
@@ -88,4 +101,31 @@ pub fn package_installed(pkg: &str) -> bool {
         }
     }
     false
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE: &str = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n   0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000 1021 0 12345 1 0 100 0 0 10 0\n   1: 00000000:14EA 00000000:0000 0A 00000000:00000000 00:00000000 00000000 0 0 23456 1 0 100 0 0 10 0\n";
+
+    #[test]
+    fn parse_listening_port_v4_any_vs_loopback() {
+        assert!(parse_listening_port(SAMPLE, 8080, true));
+        assert!(parse_listening_port(SAMPLE, 8080, false));
+        assert!(parse_listening_port(SAMPLE, 5354, false));
+        assert!(!parse_listening_port(SAMPLE, 5354, true));
+        assert!(!parse_listening_port(SAMPLE, 5355, false));
+    }
+
+    #[test]
+    fn parse_listening_port_v6() {
+        let t = "  sl  local_address                         remote_address                        st\n   0: 00000000000000000000000000000000:14EA 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000 0 0 1 1 0 100 0 0 10 0\n";
+        assert!(parse_listening_port(t, 5354, false));
+        assert!(!parse_listening_port(t, 5355, false));
+        // Non-LISTEN state (ESTABLISHED = 01) must not count.
+        let est = t.replace(" 0A ", " 01 ");
+        assert!(!parse_listening_port(&est, 5354, false));
+    }
 }

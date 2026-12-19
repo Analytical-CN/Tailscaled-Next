@@ -169,6 +169,10 @@ fn read_auth(runtime: &Value) -> Value {
         .unwrap_or_else(|| json!({}))
 }
 
+fn adbd_connect_command(ipv4: Option<&str>, port: u16) -> Option<String> {
+    ipv4.filter(|s| !s.is_empty()).map(|ip| format!("adb connect {ip}:{port}"))
+}
+
 pub fn collect() -> Value {
     let started = Instant::now();
     let now = util::now_secs() as i64;
@@ -305,6 +309,22 @@ pub fn collect() -> Value {
     let addrs = if native && tun_exists { health::iface_addrs(&cfg.tun_name) } else { Vec::new() };
     let addrs_ok = ipv4.as_ref().map(|ip| addrs.iter().any(|a| a == ip)).unwrap_or(false);
     let userspace_tun_ok = native || (tun_bridge_alive && health::iface_exists(&cfg.tun_name));
+    let adbd_rt = runtime.get("adbd");
+    let adbd_rt_state = adbd_rt.and_then(|a| a.get("state")).and_then(Value::as_str).unwrap_or("off");
+    let adbd_rt_error = adbd_rt.and_then(|a| a.get("lastError")).and_then(Value::as_str).unwrap_or("");
+    let adbd_listening = health::tcp_listening_any(cfg.adbd_port);
+    let adbd_rt_pid = adbd_rt.and_then(|a| a.get("pid")).and_then(Value::as_i64).unwrap_or(0) as i32;
+    let adbd_pid = if cfg.adbd_keep && adbd_rt_pid > 0 && util::pid_alive(adbd_rt_pid) { adbd_rt_pid } else { 0 };
+    let adbd_state = if !cfg.adbd_keep {
+        if adbd_rt_state == "stopping" && adbd_listening { "stopping" } else { "off" }
+    } else if adbd_listening {
+        "ok"
+    } else if adbd_rt_state == "failed" {
+        "failed"
+    } else {
+        "starting"
+    };
+    let adbd_error = if cfg.adbd_keep && adbd_state == "failed" { adbd_rt_error.to_string() } else { String::new() };
 
     let prefs_value = if backend.is_some() {
         localapi::prefs(&sock, 600).ok()
@@ -389,6 +409,16 @@ pub fn collect() -> Value {
     if enabled && wanted && matches!(backend.as_deref(), Some("NeedsLogin") | Some("NeedsMachineAuth")) && !helper_installed {
         diag("auth-helper-missing", "warning", "未安装登录助手，无法自动恢复登录");
     }
+    if cfg.adbd_keep && !adbd_listening {
+        diag(
+            "adbd-not-listening",
+            "warning",
+            &format!("已开启维持 ADB 调试，但端口 {} 尚未监听（守护会自动重试）", cfg.adbd_port),
+        );
+    }
+    if !cfg.adbd_keep && adbd_listening {
+        diag("adbd-listening-external", "info", &format!("adbd 正在 TCP 端口 {} 监听（非本模块维持）", cfg.adbd_port));
+    }
     let engine_info = engine::status_json();
     if let Some(err) = engine_info.get("error").and_then(Value::as_str) {
         if !err.is_empty() {
@@ -455,6 +485,16 @@ pub fn collect() -> Value {
             "route": crate::tunbridge::ROUTE_CIDR,
             "routeMetric": crate::tunbridge::ROUTE_METRIC,
             "pid": tun_bridge_pid,
+        },
+        "adbd": {
+            "enabled": cfg.adbd_keep,
+            "port": cfg.adbd_port,
+            "listening": adbd_listening,
+            "state": adbd_state,
+            "pid": adbd_pid,
+            "ipv4": ipv4,
+            "connectCommand": adbd_connect_command(ipv4.as_deref(), cfg.adbd_port),
+            "lastError": adbd_error,
         },
         "runtime": {
             "nextdPid": nextd_pid,
@@ -541,6 +581,14 @@ pub fn diagnostics_report() -> String {
     ));
     out.push_str(&format!("配置: mode={} lan={} tun={} web={} auto_auth={}\n", cfg.mode, cfg.lan_mode, cfg.tun_name, cfg.web_listen, cfg.auto_auth));
     out.push_str(&format!("自动登录: {}\n", status["auth"]));
+    out.push_str(&format!(
+        "ADB 调试: enabled={} port={} listening={} state={} pid={}\n",
+        status["adbd"]["enabled"],
+        status["adbd"]["port"],
+        status["adbd"]["listening"],
+        status["adbd"]["state"],
+        status["adbd"]["pid"]
+    ));
     out.push_str(&format!("运行时: {}\n", status["runtime"]));
     if let Some(arr) = status["diagnostics"].as_array() {
         out.push_str("诊断项:\n");
@@ -629,6 +677,16 @@ mod tests {
         let v = classify(&c);
         assert_eq!(v.verdict, "degraded");
         assert_eq!(v.title, "转发桥未就绪");
+    }
+
+    #[test]
+    fn adbd_connect_command_formats_only_with_ipv4() {
+        assert_eq!(
+            adbd_connect_command(Some("100.115.103.14"), 5354).as_deref(),
+            Some("adb connect 100.115.103.14:5354")
+        );
+        assert_eq!(adbd_connect_command(None, 5354), None);
+        assert_eq!(adbd_connect_command(Some(""), 5354), None);
     }
 
     #[test]

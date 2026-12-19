@@ -179,3 +179,33 @@
 **复用边界**：`config::load()` 与路由/表/规则常量（`ROUTE_CIDR/ROUTE_TABLE/RULE_PREF/ROUTE_METRIC`）收敛为单一事实来源（同一知识、同一变化原因：模块配置与 `100.64/10` 接管契约），桥与守护共享；运行态仍是两个进程（生命周期与故障域不同，保留子进程边界，由 eventfd/管道通信，不做进程内合并）。
 
 **设备清理**：测试后已删除 `/data/adb/tailscaled-next/config/module.conf`（恢复默认 native）、清理 `/data/local/tmp/tsnext-test` 与 adb reverse；最终部署状态 `mode=native / verdict=ok / Running / 100.115.103.14`。
+
+
+## 12. 维持 adbd（可选，22:45–22:56）
+
+**需求**：只在 Tailscaled Next 内增加「维持 ADB 调试」（不做完整 ADB KIT：不含 cloudflared、挂载、自动授权或自动配对）。
+
+**实现**：
+- `core/src/adbd.rs`：读写 `service.adb.tcp.port`、`setprop ctl.restart adbd`（停用回落 `ctl.start adbd`）、`apply(port)` / `stop_tcp()`；不触碰 `adb_keys` 与配对。
+- `config.rs`：`next-settings.json` 增加 `adbdKeep`（默认 false）/ `adbdPort`（默认 5354，1024–65535，`parse_adbd_port` 校验）。
+- `daemon.rs`：命令 `adbd-on / adbd-off / adbd-port <端口>`（`send_cmd_arg` 透传参数）；`adbd_tick` 状态机（off→starting→ok，失败 2–60 s 退避；stopping 为一次性关闭）；已监听且属性一致时不重启 adbd；`write_runtime` 缓存 `adbd.state/lastError/pid`；`run_loop` 将 `adbd_next_check_at` 纳入 poll 截止时间。
+- `status.rs`：新增 `adbd` 字段（enabled/port/listening/state/pid/ipv4/connectCommand/lastError）与诊断项 `adbd-not-listening`、`adbd-listening-external`；`health.rs` 新增 `tcp_listening_any`（读 `/proc/net/tcp` 与 `/proc/net/tcp6` 直接解析 LISTEN，不建连接）。
+- WebUI 设置页新增「维持 ADB 调试」卡：开关、端口输入 + 保存、状态徽标、`adb connect <本机 Tailscale IP>:<端口>` 与复制按钮；`logic.js` 增加 `adbdSummary / adbdConnectCommand / adbdPortCommand`（端口白名单校验）。
+
+**测试（主机）**：Rust 26 条（新增 health 2、config 1、adbd 1、status 1）；Node 25 条（新增 `tests/adbd.test.mjs` 3 条与 WebUI 断言）。
+
+**真机（Y700 TB322FC / Android 16 / SukiSU，USB `HA2A00BA`）**：
+- 部署后 `status.adbd` 初始：`enabled=false, port=5354, listening=true, state=off, pid=0, connectCommand="adb connect 100.115.103.14:5354"`，诊断 `adbd-listening-external` info（端口此前由外部开启）。
+- `nextd adbd-on`：返回「已开启维持 ADB 调试…」；adbd PID 保持 8531 未重启（端口已监听），1 s 内状态 `enabled=true, state=ok, pid=8531`。
+- 端口切换：`nextd adbd-port 5355` 初版触发 F1（首轮 4 s 重试后才应用）；修复后 `adbd-port 5354`（从 5355 切回）2 s 内 adbd PID 32099→1217、属性 5354、`state=ok`，USB adb 自动重连无人工干预。
+- `nextd adbd-off`：3 s 内属性清空、adbd PID 1507（重启）、5354 无 LISTEN、`state=off`，日志 `adbd tcp listener stopped (port 5354)`。
+- `nextd adbd-on`（重新开启）：2 s 内 PID 1636、属性 5354、`state=ok`。
+- 模拟系统停用：`su -c "setprop ctl.stop adbd"` 后 USB adb 掉线；**4.2 s** 后自动恢复连接，adbd 新 PID 1815，日志 `adbd apply requested on tcp port 5354` → `adbd listening on tcp port 5354 (maintained)`，`status.adbd.state=ok`。
+- TCP adb：`adb connect 100.115.103.14:5354` 成功并 `getprop ro.product.model` 返回 `TB322FC`（验证后已断开）。
+- `status` 延迟：12 次 `nextd status` 12–14 ms（进程启动基线 `nextd version` 7–8 ms）；此前粗测 20–30 ms 系 `/proc/uptime` 10 ms 粒度所致；为免每次状态查询扫描 `/proc` 找 adbd PID，改为守护在 `adbd_tick` 缓存 PID 到 `runtime.json`，`status` 仅校验 `pid_alive`。
+- 部署后 `verdict=ok / mode=native / backendState=Running / ipv4=100.115.103.14`，manifest 校验通过；测试结束时保留 `adbdKeep=true`、`adbdPort=5354`（沿用该设备原有 adbd TCP 监听状态，避免重启后丢失远程调试；可在 WebUI 随时关闭）。
+
+**失败明细**：F1 —— `adbd-port` 切换后首轮 tick 把 `starting` 误判为「未监听失败」并退避 4 s（原因：dispatch 将 `state=starting` 且 `last_apply_at=0`，`adbd_tick` 未区分「尚未应用」与「已应用待确认」）。修复：仅当 `last_apply_at > 0` 时进入确认/失败判定；修复后 5355→5354 切换 2 s 内完成。
+- 未验证：荣耀 / vivo 等其它 ROM 上的 `ctl.restart adbd` 与属性行为；系统关闭 USB 调试时的表现（预期进入 `failed` 退避）；长时间守护运行。
+
+**回滚**：`git revert <本轮 commit>`，或在 WebUI 关闭「维持 ADB 调试」开关（关闭本身会清除 TCP 端口并停止 TCP adbd）。

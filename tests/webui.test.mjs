@@ -14,7 +14,8 @@ test("command whitelist is fixed and rooted at nextd", () => {
   const expected = [
     "status", "restart", "start", "stop", "enable", "disable",
     "web-ensure", "web-restart", "auth-open", "auth-url", "auth-retry",
-    "auto-auth-on", "auto-auth-off", "lan-auto", "lan-local", "lan-tailscale",
+    "auto-auth-on", "auto-auth-off", "adbd-on", "adbd-off", "adbd-port",
+    "lan-auto", "lan-local", "lan-tailscale",
     "engine-status", "engine-check", "engine-prepare", "engine-apply", "engine-reset",
     "diagnostics", "logs",
   ];
@@ -122,4 +123,36 @@ test("brand header shows version, author and Rust badge; about card reuses the t
   assert.equal(path(aboutSvg), path(topbarSvg));
   assert.match(appJs, /Tailscaled-Next/);
   assert.match(appJs, /about-card/);
+});
+
+test("adbd helpers summarize state and build safe commands", () => {
+  assert.equal(logic.adbdSummary({}).tone, "idle");
+  assert.equal(logic.adbdSummary({ adbd: { enabled: false, listening: true } }).tone, "idle");
+  const listening = logic.adbdSummary({ adbd: { enabled: true, listening: true, port: 5354 } });
+  assert.equal(listening.tone, "ok");
+  assert.match(listening.text, /5354/);
+  assert.equal(logic.adbdSummary({ adbd: { enabled: true, listening: false, state: "failed" } }).tone, "bad");
+  assert.equal(logic.adbdSummary({ adbd: { enabled: true, listening: false, state: "starting" } }).tone, "warn");
+  assert.equal(logic.adbdConnectCommand({ ipv4: "100.115.103.14", adbd: { enabled: true, port: 5354 } }), "adb connect 100.115.103.14:5354");
+  assert.equal(logic.adbdConnectCommand({ ipv4: "100.115.103.14", adbd: { enabled: false, port: 5354 } }), "");
+  assert.equal(logic.adbdConnectCommand({ ipv4: "", adbd: { enabled: true, port: 5354 } }), "");
+  assert.equal(logic.adbdPortCommand(" 5354 "), `${logic.NEXTD} adbd-port 5354`);
+  assert.throws(() => logic.adbdPortCommand("80"));
+  assert.throws(() => logic.adbdPortCommand("65536"));
+  assert.throws(() => logic.adbdPortCommand("05354"));
+  assert.throws(() => logic.adbdPortCommand("5354;reboot"));
+  assert.throws(() => logic.adbdPortCommand(""));
+});
+
+test("settings page has the adbd maintenance card wired to the new commands", () => {
+  assert.match(indexHtml, /id="adbd-card"/);
+  assert.match(indexHtml, /id="adbd-keep"[^>]*role="switch"/);
+  assert.match(indexHtml, /id="adbd-port"[^>]*min="1024"[^>]*max="65535"/);
+  assert.match(indexHtml, /id="adbd-port-apply"/);
+  assert.match(indexHtml, /id="adbd-connect"[^>]*hidden/);
+  assert.match(indexHtml, /data-act="copy-adbd"/);
+  assert.match(appJs, /adbdSummary\(status\)/);
+  assert.match(appJs, /adbdConnectCommand\(status\)/);
+  assert.match(appJs, /COMMANDS\[command\], 12000/);
+  assert.match(css, /\.adbd-row/);
 });

@@ -53,3 +53,12 @@
 - 已真机验证（2026-12-19）：真实 tailscaled userspace 模式下 TCP（curl 访问尾网主机，44–124 ms）与 UDP（`UDP ASSOCIATE` 回显 `ECHO:` 成功）均可用；停/启清理、`kill -9` 子进程 1 s 内自愈、切回 native 无残留。
 - 未验证：经由 `100.100.100.100:53` 的 MagicDNS 查询（系统 DNS 不经该 TUN；需应用显式向该地址发 UDP DNS）、长时间大流量吞吐、IPv6/ICMP/分片。
 - 空闲行为：主循环阻塞在 `poll(TUN, eventfd)`，泵线程/拨号线程通过 eventfd 唤醒；无活跃流/定时器时不轮询（实测 30 s 空闲 0 ticks / 0 次自愿上下文切换）。
+
+
+## 6. 维持 ADB 调试（可选，2026-12-19 增补）
+
+- 适用范围：arm64 Android / root（KernelSU 系）；通过 `setprop service.adb.tcp.port` 与 `setprop ctl.restart|ctl.start adbd` 控制 adbd TCP 监听。默认关闭（`adbdKeep=false`），端口默认 5354（1024–65535）。
+- 行为：启用后守护每 10 s 检查目标端口是否 LISTEN；未监听则设置属性并重启 adbd；失败按 2–60 s 退避并在 `status.adbd.state=failed` / `lastError` 暴露。关闭后清除 `service.adb.tcp.port` 并重启 adbd 停止 TCP 监听。该属性重启后不持久，由守护下次启动重新应用。端口已监听且属性一致时不重启 adbd。
+- 授权边界：只维护监听；RSA 授权仍由 adbd 与 `/data/misc/adb/adb_keys` 管理，不写入密钥、不自动操作授权弹窗、不做 `adb pair`。adbd 监听所有接口，用户应只信任自己的调试机。
+- 验证（Y700 TB322FC / Android 16）：`adbd-on` 在已监听时不重启（PID 不变）；`adbd-port` 5355↔5354 切换 2 s 内重启 adbd 并切换监听；`adbd-off` 清除属性并停止 TCP 监听；`setprop ctl.stop adbd` 模拟系统停用后 4.2 s 自动恢复并重连 USB adb；`adb connect 100.115.103.14:5354` 成功。
+- 未验证：其它 ROM（荣耀 / vivo）上 `ctl.restart adbd` 与属性行为；长时间守护运行；系统关闭 USB 调试时的表现（预期进入 `failed` 退避）。
