@@ -8,13 +8,15 @@
 在 KernelSU / SukiSU 环境下直接以 root 运行 `tailscaled`（原生 TUN），不注册 `VpnService`，状态栏没有 VPN 图标；登录过期时自动使用登录助手里保存的会话静默重连；`MODE=userspace` 由自研 Rust 转发桥接管 TUN 与 SOCKS5。
 
 > 模块 ID：`tailscaled-next` · 版本：`beta1001` · 作者：[Analytical_CN](https://github.com/Analytical-CN) · 仅 arm64-v8a · [AGPL-3.0](LICENSE)
+>
+> 如果这个项目对你有帮助，希望你能支持作者继续开发（见文末「支持开发」）。
 
 ## 它是怎么工作的（诚实说明）
 
 | 层 | 来源 | 说明 |
 |---|---|---|
 | 控制面（生命周期、状态聚合、看门狗、自愈、引擎更新、日志脱敏） | **本仓库 Rust 自研 `nextd`** | 直接通过 unix socket 调 tailscaled 本地 API，不再用 shell 热路径 |
-| WebUI | **本仓库自研静态中文页面** | 无框架、无外链，约 47 KB，暗/亮主题 |
+| WebUI | **本仓库自研静态中文页面** | 无框架、无外链，约 70 KB，暗/亮主题 |
 | 登录助手（可选） | **本仓库 Java 自研 APK** | WebView 保存登录会话，隐藏桌面入口，常驻低优先级前台服务，收到广播后静默完成 auth URL |
 | 原生数据面 / TUN / WireGuard | **Tailscale 官方引擎 + WayneShao/KernelSU-Tailscaled 的 Android 兼容补丁（1.106.5-kst2）** | 原生模式复用上游 `tailscaled` 二进制的内建 TUN；原生数据面未重写 |
 | 用户空间转发桥（`MODE=userspace`） | **本仓库 Rust 自研 `nextd _tun-bridge` 子模式**（同一二进制，smoltcp 0.12，0BSD） | 自建 TUN（默认 `tailscale0`，MTU 1280，本地地址 `100.100.100.1`），接管 `100.64.0.0/10`（table 52 / rule 5270 / metric 5），TCP 经 smoltcp 转本地 SOCKS5 `CONNECT`，UDP 走 `UDP ASSOCIATE`；随包不再包含 hev-socks5-tunnel；以子进程运行保留崩溃隔离 |
@@ -33,6 +35,7 @@
 - **稳定与自愈**：SIGCHLD 事件驱动 + 10 s 健康巡查；tailscaled 崩溃 1–60 s 退避重启；web 面板自动拉起；Android 无 `/etc/resolv.conf` 时自动关闭 `accept-dns`，不再误报网络异常。
 - **旧状态复用**：首次启动自动复制旧 `kernelsu-tailscaled` 的 `tailscaled.state`，沿用原节点身份与 IP；旧数据不删，可回滚。
 - **维持 ADB 调试（可选，默认关闭）**：在 ADB 页开启后，守护让 adbd 固定在设定端口（默认 `5354`）TCP 监听；重启或系统停掉 adbd 后自动恢复（2–60 s 退避重试）；不写入密钥、不自动配对，首次连接仍由系统弹窗授权；关闭时清除端口并重启 adbd。
+- **USB 调试与静默授权（ADB 页）**：系统 USB 调试总开关（`adb_enabled`）；三段式静默 USB 调试 `off / privileged / all`——`privileged` 仅让经本模块 Tailscale 地址的连接免弹窗（USB 与局域网仍弹系统确认），`all` 关闭 adbd 密钥认证（高风险，仅建议临时使用）；默认 `off` 沿用系统 RSA 授权弹窗。
 - **隐藏登录助手**：默认无桌面图标、无最近任务；WebUI「打开登录助手」通过 root 显式启动；若 ROM 拦截后台拉起，会临时显示桌面图标兜底，打开后自动收起。
 
 ## 安装
@@ -64,7 +67,7 @@
 - **状态**：结论卡 + 原因 + 主操作（打开面板 / 重启 / 登录 / 启动；有「重启服务」时旁边提供「禁用服务」——停止 Tailscale 服务并取消开机自启，之后可点「启动服务」恢复）、自动恢复登录卡（状态胶囊 + 总开关 + 重试 / 打开助手 / 浏览器登录）、连接信息（设备名、tailnet、在线节点、密钥到期、局域网模式、引擎版本）。
 - **引擎**：当前/内置/最新/待应用版本，检查更新、下载并校验、应用并重启、恢复内置引擎。
 - **ADB**：USB 调试总开关（`adb_enabled`）、三段式静默 USB 调试（点选即应用，无独立应用按钮；关闭 / 仅特权（Tailscale）/ 一律允许，危险模式仍有确认）、维持 ADB 调试（开关 / 端口 / 连接命令复制）。
-- **设置**：局域网访问模式、详细诊断与日志（慢路径检查收在这里）、支持开发（微信支付收款码高亮卡，点击放大）、关于卡（版本、作者、GitHub、AGPL-3.0、致谢）。页面服务控制已移除（重启/禁用服务在状态页主操作旁，禁用模块在 KernelSU 管理器中操作）。
+- **设置**：局域网访问模式、详细诊断与日志（慢路径检查收在这里）、关于卡（版本、作者、GitHub、AGPL-3.0、致谢）。页面服务控制已移除（重启/禁用服务在状态页主操作旁，禁用模块在 KernelSU 管理器中操作）。
 
 ## 命令与数据
 
@@ -89,7 +92,7 @@ $M diagnostics     # 详细诊断（慢路径）
 
 ## 维持 ADB 调试（可选，默认关闭）
 
-在 WebUI「设置 → 维持 ADB 调试」打开开关，或使用命令：
+在 WebUI「ADB → 维持 ADB 调试」打开开关，或使用命令：
 
 ```sh
 $M adbd-on           # 开启维持，必要时设置 service.adb.tcp.port 并重启 adbd
@@ -103,7 +106,7 @@ $M adbd-off          # 关闭维持：清除 TCP 端口并重启 adbd
 - `status.adbd`：`{enabled, port, listening, state, pid, ipv4, connectCommand, lastError}` 及静默策略字段（见上文数据目录说明）；诊断项 `adbd-not-listening`（已开启但未监听，warning）、`adbd-listening-external`（未开启但端口被外部开启，info）与 `adb-silent-not-ready`（静默模式尚未生效，warning）。
 - 与其它会修改 adbd 端口的脚本/模块共用时避免同时作为写者（会互相重启 adbd）。
 
-## USB 调试与静默模式（2026-12-20）
+## USB 调试与静默模式
 
 WebUI「ADB」页提供两个独立开关（第二个是三段式，点选即应用）：
 
@@ -157,16 +160,24 @@ SOCKS_LISTEN=127.0.0.1:1055
 # 依赖：Rust 1.100 + aarch64-linux-android target + Android NDK + JDK17 + Android build-tools + Node
 bash scripts/build.sh          # 产物 build/Tailscaled-Next-beta1001.zip
 (cd core && cargo test)        # Rust 单测 29 条（控制面 19 + 转发桥 7 + ADB 策略 3）
-node --test tests/*.test.mjs   # WebUI/模块/多提供方/DNS/隐藏/品牌/转发桥/adbd/USB 调试/自动恢复合并/ADB 页/支持开发/标签平衡断言 37 条
+node --test tests/*.test.mjs   # WebUI/模块/多提供方/DNS/隐藏/品牌/转发桥/adbd/USB 调试/自动恢复合并/ADB 页/标签平衡断言 37 条
 bash scripts/deploy.sh         # 热部署到 USB 设备（默认 HA2A00BA）
 bash scripts/rollback.sh       # 回滚到 kernelsu-tailscaled
 ```
 
 `vendor/` 需要放置上游 v2.0.7 Release 的引擎文件（`tailscale-arm64`、`tailscaled-arm64` 与 `VERSION.txt`），SHA-256 记录在 `vendor/upstream-sha256.txt`（源码仓库不提交二进制）。用户空间转发桥与守护在同一 `core` 工程内编译为单个 `nextd` 二进制，由 `nextd _tun-bridge` 子进程模式运行（不再分发第二个二进制）。登录助手 APK 位于 `auth-app/`，用 `auth-app/build.sh` 手工构建（aapt2 + javac + d8 + apksigner，无 Gradle）。
 
+## 关于
+
+- **项目**：Tailscaled Next —— KernelSU / SukiSU 环境下的 root Tailscale 模块（无 VPN 图标、中文 WebUI、登录过期自动静默恢复、USB 调试与静默授权）。
+- **作者**：Analytical_CN（[GitHub](https://github.com/Analytical-CN)）
+- **仓库**：[Analytical-CN/Tailscaled-Next](https://github.com/Analytical-CN/Tailscaled-Next) · 问题反馈请到 [Issues](https://github.com/Analytical-CN/Tailscaled-Next/issues)，附机型和 Android 版本、模块版本、复现步骤与相关日志。
+- **许可**：AGPL-3.0-only，第三方组件许可见 [NOTICE](NOTICE)。
+- **隐私**：状态与配置仅保存在设备本地；不收集、不上传登录凭据或流量。
+
 ## 支持开发
 
-设置页「关于」上方有醒目的「支持开发」卡，展示微信支付收款码（`web/assets/donate-wechat.png`，收款方显示 `Analytical(**字)`）。点按二维码会打开全屏放大浮层（点遮罩、右上角 × 或按 Esc 关闭）；用另一台设备扫码，或放大后截图在微信「扫一扫 → 相册」识别。纯自愿赞助，不影响模块任何功能。
+如果 Tailscaled Next 对你有帮助，希望你能支持作者继续开发和维护。WebUI 设置页提供了微信收款码（点按可放大），用另一台设备扫码，或放大后截图在微信「扫一扫 → 相册」识别即可。赞助完全自愿，不影响模块任何功能。
 
 ## 致谢
 

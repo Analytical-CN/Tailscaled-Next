@@ -1,7 +1,7 @@
 schemaVersion: 1
 id: tailscaled-next
 name: Tailscaled Next
-summary: Root Tailscale without the VPN slot — Rust core, instant Chinese WebUI, silent login recovery, manual engine updates.
+summary: Root Tailscale without the VPN slot — Rust core, instant Chinese WebUI, silent login recovery, USB debugging controls, manual engine updates.
 description: README.md
 license: AGPL-3.0-only
 tags: [network, vpn, tailscale]
