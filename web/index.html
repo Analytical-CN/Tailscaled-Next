@@ -119,51 +119,6 @@
           </div>
         </div>
 
-        <div class="card" id="adb-debug-card">
-          <div class="card-title">
-            <h2>USB 调试</h2>
-            <button id="adb-usb" class="switch" type="button" role="switch" aria-checked="false" aria-label="开启 USB 调试"><span></span></button>
-          </div>
-          <p class="muted small">控制系统「USB 调试」总开关（adb_enabled）。关闭后 adbd 停止，USB、无线与 Tailscale 上的 ADB 都会断开；本面板可在设备本机重新开启。</p>
-          <div class="adb-silent-block">
-            <div class="label">静默 USB 调试（免授权弹窗）</div>
-            <div id="adb-silent-options" class="segmented" role="radiogroup" aria-label="静默 USB 调试模式">
-              <button type="button" role="radio" data-silent="off" aria-checked="true">关闭</button>
-              <button type="button" role="radio" data-silent="privileged" aria-checked="false">仅特权（Tailscale）</button>
-              <button type="button" role="radio" data-silent="all" aria-checked="false">一律允许</button>
-            </div>
-            <p id="adb-silent-desc" class="muted small"></p>
-            <p id="adb-silent-hint" class="muted small"></p>
-            <div class="actions compact">
-              <button id="adb-silent-apply" class="btn small primary" type="button">应用静默模式</button>
-            </div>
-          </div>
-        </div>
-
-        <div class="card" id="adbd-card">
-          <div class="card-title">
-            <h2>维持 ADB 调试</h2>
-            <button id="adbd-keep" class="switch" type="button" role="switch" aria-checked="false" aria-label="开启维持 ADB 调试"><span></span></button>
-          </div>
-          <p class="muted small">让设备保持 TCP 调试监听；重启或系统关闭 adbd 后自动恢复。adbd 监听所有网络接口；默认仍由系统 RSA 授权，开启「仅特权」静默调试后仅本模块 Tailscale 地址上的 ADB 免弹窗。</p>
-          <div class="adbd-row">
-            <label class="label" for="adbd-port">端口</label>
-            <input id="adbd-port" class="input" type="number" inputmode="numeric" min="1024" max="65535" step="1" value="5354" aria-label="ADB TCP 端口">
-            <button id="adbd-port-apply" class="btn small" type="button">保存端口</button>
-            <span id="adbd-badge" class="pill">—</span>
-          </div>
-          <div id="adbd-connect" class="adbd-connect" hidden>
-            <code id="adbd-cmd" class="mono">—</code>
-            <button id="copy-adbd" class="btn small" type="button" data-act="copy-adbd">复制</button>
-          </div>
-          <p id="adbd-hint" class="muted small"></p>
-        </div>
-
-        <div class="card">
-          <h2>服务控制</h2>
-          <div id="service-actions" class="actions compact"></div>
-        </div>
-
         <div class="card">
           <h2>详细诊断与日志</h2>
           <p class="muted small">高级状态检查（网卡、路由探测、配置与组件）集中在这里。</p>
@@ -213,6 +168,45 @@
           <p class="about-note">状态与配置仅保存在设备本地；模块不收集、不上传你的登录凭据或流量。核心控制逻辑以 Rust 编写，数据面复用 Tailscale 引擎。</p>
         </section>
       </section>
+
+      <section id="page-adb" class="page" aria-label="ADB" hidden>
+        <div class="card" id="adb-debug-card">
+          <div class="card-title">
+            <h2>USB 调试</h2>
+            <button id="adb-usb" class="switch" type="button" role="switch" aria-checked="false" aria-label="开启 USB 调试"><span></span></button>
+          </div>
+          <p class="muted small">控制系统「USB 调试」总开关（adb_enabled）。关闭后 adbd 停止，USB、无线与 Tailscale 上的 ADB 都会断开；本面板可在设备本机重新开启。</p>
+          <div class="adb-silent-block">
+            <div class="label">静默 USB 调试（免授权弹窗，点选即应用）</div>
+            <div id="adb-silent-options" class="segmented" role="radiogroup" aria-label="静默 USB 调试模式">
+              <button type="button" role="radio" data-silent="off" aria-checked="true">关闭</button>
+              <button type="button" role="radio" data-silent="privileged" aria-checked="false">仅特权（Tailscale）</button>
+              <button type="button" role="radio" data-silent="all" aria-checked="false">一律允许</button>
+            </div>
+            <p id="adb-silent-desc" class="muted small"></p>
+            <p id="adb-silent-hint" class="muted small"></p>
+          </div>
+        </div>
+
+        <div class="card" id="adbd-card">
+          <div class="card-title">
+            <h2>维持 ADB 调试</h2>
+            <button id="adbd-keep" class="switch" type="button" role="switch" aria-checked="false" aria-label="开启维持 ADB 调试"><span></span></button>
+          </div>
+          <p class="muted small">让设备保持 TCP 调试监听；重启或系统关闭 adbd 后自动恢复。adbd 监听所有网络接口；默认仍由系统 RSA 授权，开启「仅特权」静默调试后仅本模块 Tailscale 地址上的 ADB 免弹窗。</p>
+          <div class="adbd-row">
+            <label class="label" for="adbd-port">端口</label>
+            <input id="adbd-port" class="input" type="number" inputmode="numeric" min="1024" max="65535" step="1" value="5354" aria-label="ADB TCP 端口">
+            <button id="adbd-port-apply" class="btn small" type="button">保存端口</button>
+            <span id="adbd-badge" class="pill">—</span>
+          </div>
+          <div id="adbd-connect" class="adbd-connect" hidden>
+            <code id="adbd-cmd" class="mono">—</code>
+            <button id="copy-adbd" class="btn small" type="button" data-act="copy-adbd">复制</button>
+          </div>
+          <p id="adbd-hint" class="muted small"></p>
+        </div>
+      </section>
     </main>
 
     <nav class="tabbar" aria-label="主导航">
@@ -227,6 +221,10 @@
       <button type="button" class="tab" data-tab="settings">
         <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg>
         <span>设置</span>
+      </button>
+      <button type="button" class="tab" data-tab="adb">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="14" rx="3"/><path d="M7 10l2.5 2L7 14M12.5 14H17"/></svg>
+        <span>ADB</span>
       </button>
     </nav>
   </div>

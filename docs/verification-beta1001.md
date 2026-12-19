@@ -358,3 +358,10 @@
 - 合并：`web/index.html` 删除设置页的自动恢复登录开关卡，将 `auto-auth` 总开关并入状态页自动恢复登录卡标题行（`auth-badge` 胶囊 + 开关）；`web/assets/app.js` 在 `renderStatusPage` 内渲染开关、合并操作区 `auth-actions`（打开登录助手 / 立即重试自动恢复 / 在浏览器打开登录页），移除 `renderSettingsPage` 的开关与 `settings-auth-actions` 渲染；`web/assets/style.css` 增加 `.card-title .pill { margin-left: auto; }`。
 - 测试：Node 34/34（新增 `auto-login switch is merged into the status page card`，断言 4 个 id 只在状态页、设置页不含 `auto-auth`、无 `settings-auth-actions`、CSS 规则与立即重试按钮存在，设置页仍保留服务控制与诊断日志）；`node --check` 通过。
 - 限制：未真机截图/点击；部署后以设备 webroot 文件 md5 与 manifest 校验确认。
+
+
+## 17. WebUI：ADB 独立页、静默点选即应用、服务控制精简（2026-12-20 凌晨）
+
+- 三分支：① 删除设置页「服务控制」卡，禁用模块交给管理器；`logic.js` `secondaryActions` 在状态页出现「重启服务」的位置同时给出「禁用服务」（`stop`，带确认），`starting / daemon-down` 不再重复输出两个「重启服务」。② 新增第 4 个页签「ADB」（`#page-adb`，终端图标），迁入 `adb-debug-card` 与 `adbd-card`；`tabbar` 改 4 列；`app.js` 新增 `renderAdbPage()` 并由 `renderAll()` 调用；`renderSettingsPage()` 仅剩局域网模式。③ 静默 USB 调试去除 `adb-silent-apply` 按钮：点选即设置 `silentDraft` 并调用 `handleAction("apply-adb-silent")`（原有三态确认保留，取消/同值回退选中态；操作收尾按 `status.adbd.silent` 回填）。
+- 测试：Node 35/35（更新 `secondary actions stay context aware`、`settings page has USB debugging master switch...` 去掉 `adb-silent-apply` 断言并断言即时调用；新增 `ADB has its own page and home shows disable-service beside restart`，断言 ADB 页归属、4 列 tabbar、无服务控制卡/禁用模块按钮、`stop` 确认文案）；`node --check` 通过。
+- 限制：未做真机截图/点击；部署后以设备 webroot 文件 md5 与 manifest 校验确认。

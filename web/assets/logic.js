@@ -137,15 +137,20 @@ export function secondaryActions(status) {
   if (!status) return [];
   const out = [];
   const v = status.verdict;
-  if (v === "ok" || v === "network-issue" || v === "degraded" || v === "needs-login" || v === "login-expired" || v === "needs-machine-auth") {
-    if (primaryAction(status).id !== "restart" && v !== "needs-login" && v !== "login-expired") out.push({ id: "restart", label: "重启服务" });
-    if (v === "needs-login" || v === "login-expired") {
-      out.push({ id: "open-panel", label: "打开完整面板" });
-    }
+  const primary = primaryAction(status).id;
+  if (v === "ok" || v === "network-issue" || v === "degraded" || v === "needs-machine-auth") {
+    if (primary !== "restart") out.push({ id: "restart", label: "重启服务" });
+    out.push({ id: "stop", label: "禁用服务" });
     if (v !== "ok") out.push({ id: "refresh", label: "重新检测" });
+  } else if (v === "needs-login" || v === "login-expired") {
+    out.push({ id: "open-panel", label: "打开完整面板" });
+    out.push({ id: "refresh", label: "重新检测" });
+  } else if (v === "starting" || v === "daemon-down") {
+    if (primary !== "restart") out.push({ id: "restart", label: "重启服务" });
+    out.push({ id: "stop", label: "禁用服务" });
+  } else if (v === "disabled") {
+    out.push({ id: "open-panel", label: "打开完整面板" });
   }
-  if (v === "starting" || v === "daemon-down") out.push({ id: "restart", label: "重启服务" });
-  if (v === "disabled") out.push({ id: "open-panel", label: "打开完整面板" });
   return out;
 }
 

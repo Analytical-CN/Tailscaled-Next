@@ -54,11 +54,16 @@ test("verdict tone and primary action mapping", () => {
 
 test("secondary actions stay context aware", () => {
   const ok = logic.secondaryActions({ verdict: "ok" });
-  assert.deepEqual(ok.map((a) => a.id), ["restart"]);
+  assert.deepEqual(ok.map((a) => a.id), ["restart", "stop"]);
+  assert.equal(ok[1].label, "禁用服务");
+  const degraded = logic.secondaryActions({ verdict: "degraded" });
+  assert.deepEqual(degraded.map((a) => a.id), ["stop", "refresh"]);
+  assert.ok(!degraded.some((a) => a.id === "restart"));
   const login = logic.secondaryActions({ verdict: "needs-login", hint: "login" });
   assert.ok(login.some((a) => a.id === "open-panel"));
   assert.deepEqual(logic.secondaryActions({ verdict: "disabled" }).map((a) => a.id), ["open-panel"]);
-  assert.equal(logic.secondaryActions({ verdict: "starting" })[0].id, "restart");
+  assert.deepEqual(logic.secondaryActions({ verdict: "starting" }).map((a) => a.id), ["stop"]);
+  assert.deepEqual(logic.secondaryActions({ verdict: "stopped" }).map((a) => a.id), []);
 });
 
 test("auth summary reflects helper and daemon states", () => {
@@ -185,11 +190,12 @@ test("settings page has USB debugging master switch and three-state silent selec
   for (const [mode, label] of [["off", "关闭"], ["privileged", "仅特权（Tailscale）"], ["all", "一律允许"]]) {
     assert.match(indexHtml, new RegExp(`data-silent="${mode}"[^>]*>${label}<`));
   }
-  assert.match(indexHtml, /id="adb-silent-apply"/);
+  assert.doesNotMatch(indexHtml, /adb-silent-apply/);
+  assert.doesNotMatch(appJs, /adb-silent-apply/);
   assert.match(appJs, /adbSilentDescription\(silentDraft\)/);
   assert.match(appJs, /adbSilentHint\(status\)/);
   assert.match(appJs, /toggle-usb-debug/);
-  assert.match(appJs, /apply-adb-silent/);
+  assert.match(appJs, /void handleAction\("apply-adb-silent"\)/);
   assert.match(appJs, /ro\.adb\.secure=0/);
   assert.match(css, /\.adb-silent-block/);
 });
@@ -211,6 +217,31 @@ test("auto-login switch is merged into the status page card", () => {
   assert.match(appJs, /authActions\.appendChild\(makeButton\("立即重试自动恢复", "auth-retry"\)\)/);
   assert.match(appJs, /auto\.setAttribute\("aria-checked"/);
   assert.match(css, /\.card-title \.pill \{ margin-left: auto; \}/);
-  assert.match(settingsPage, /服务控制/);
+  assert.doesNotMatch(indexHtml, /service-actions/);
+  assert.doesNotMatch(appJs, /service-actions/);
   assert.match(settingsPage, /详细诊断与日志/);
+});
+
+test("ADB has its own page and home shows disable-service beside restart", () => {
+  const page = (id) => {
+    const m = indexHtml.match(new RegExp(`<section id="page-${id}"[\\s\\S]*?<\\/section>`));
+    assert.ok(m, `missing page-${id}`);
+    return m[0];
+  };
+  const adbPage = page("adb");
+  const settingsPage = page("settings");
+  for (const id of ["adb-debug-card", "adb-usb", "adb-silent-options", "adbd-card", "adbd-keep", "adbd-port", "adbd-connect"]) {
+    assert.ok(adbPage.includes(`id="${id}"`), `ADB page should contain #${id}`);
+    assert.ok(!settingsPage.includes(`id="${id}"`), `settings page should not contain #${id}`);
+  }
+  assert.match(indexHtml, /<button type="button" class="tab" data-tab="adb">[\s\S]*?<span>ADB<\/span>/);
+  assert.match(css, /grid-template-columns: repeat\(4, 1fr\)/);
+  assert.match(appJs, /function renderAdbPage\(\)/);
+  assert.match(appJs, /renderAdbPage\(\);/);
+  // service control card removed; disable-service lives on the home/status hero instead
+  assert.doesNotMatch(indexHtml, /<h2>服务控制<\/h2>/);
+  assert.doesNotMatch(indexHtml, /id="service-actions"/);
+  assert.doesNotMatch(indexHtml, />禁用模块</);
+  assert.match(appJs, /action === "stop"/);
+  assert.match(appJs, /禁用服务会停止 Tailscale 服务并取消开机自启/);
 });

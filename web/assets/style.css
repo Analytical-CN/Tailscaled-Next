@@ -346,7 +346,7 @@ button { font: inherit; color: inherit; }
   transform: translateX(-50%);
   width: min(calc(100% - 24px), 656px);
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, 1fr);
   gap: 4px;
   padding: 6px;
   border-radius: 20px;
@@ -451,4 +451,3 @@ button.about-item:active { background: var(--accent-soft); transform: scale(0.99
 .adb-silent-block { margin-top: 12px; }
 .adb-silent-block > .label { display: block; margin-bottom: 6px; }
 .adb-silent-block .segmented { margin-bottom: 8px; }
-.adb-silent-block .actions { margin-top: 6px; }

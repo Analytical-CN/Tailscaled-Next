@@ -273,7 +273,10 @@ function renderSettingsPage() {
   lanApply.disabled = busy || !status || status.mode === "userspace" || lanDraft === lan;
   lanApply.textContent = busy ? busyLabel || "处理中…" : lanDraft === lan ? "当前已应用" : `应用：${lanLabel(lanDraft)}`;
 
-  // USB debugging master switch + three-state silent mode
+}
+
+function renderAdbPage() {
+  // USB debugging master switch + three-state silent mode (click applies immediately)
   const adbd = status?.adbd || {};
   const usbOn = adbd.usbDebugging === true;
   const usbSwitch = $("adb-usb");
@@ -289,9 +292,6 @@ function renderSettingsPage() {
   });
   $("adb-silent-desc").textContent = adbSilentDescription(silentDraft);
   $("adb-silent-hint").textContent = adbSilentHint(status);
-  const silentApply = $("adb-silent-apply");
-  silentApply.disabled = busy || !status || silentDraft === currentSilent;
-  silentApply.textContent = busy ? busyLabel || "处理中…" : silentDraft === currentSilent ? "当前已应用" : `应用：${adbSilentLabel(silentDraft)}`;
 
   // ADB maintenance
   const adbdOn = adbd.enabled === true;
@@ -331,22 +331,13 @@ function renderSettingsPage() {
     adbdHint.textContent = `已开启，正在等待 adbd 在端口 ${adbd.port} 就绪…`;
   }
 
-  const service = $("service-actions");
-  clearChildren(service);
-  if (!status) return;
-  if (status.enabled) {
-    service.appendChild(makeButton("重启服务", "restart"));
-    service.appendChild(makeButton("停止服务", "stop"));
-    service.appendChild(makeButton("禁用模块", "disable", "danger"));
-  } else {
-    service.appendChild(makeButton("启用模块", "enable", "primary"));
-  }
 }
 
 function renderAll() {
   renderStatusPage();
   renderEnginePage();
   renderSettingsPage();
+  renderAdbPage();
   const refresh = $("refresh");
   refresh.disabled = busy;
   refresh.classList.toggle("spinning", busy);
@@ -463,18 +454,22 @@ async function handleAction(action) {
       : "关闭 USB 调试（adb_enabled=0）会立即停止 adbd：USB、无线与 Tailscale 上的 ADB 都会断开，需要在本机面板重新开启才能恢复。确定关闭？";
     if (!window.confirm(text)) return;
   }
+  if (action === "stop") {
+    if (!window.confirm("禁用服务会停止 Tailscale 服务并取消开机自启（相关组件随之停止）；之后可在主页点击「启动服务」恢复。确定？")) return;
+  }
   if (action === "apply-adb-silent") {
     const current = status?.adbd?.silent === "privileged" || status?.adbd?.silent === "all" ? status.adbd.silent : "off";
     const next = ["off", "privileged", "all"].includes(silentDraft) ? silentDraft : "off";
-    if (next === current) return;
+    const cancel = () => { silentDraft = current; renderAll(); };
+    if (next === current) { cancel(); return; }
     if (next === "all") {
-      if (!window.confirm("“一律允许”会关闭 adbd 密钥认证（ro.adb.secure=0）：任何能连到 USB/网络的设备都无需确认即可进入 ADB shell，直到切回关闭或停止模块。确定继续？")) return;
+      if (!window.confirm("“一律允许”会关闭 adbd 密钥认证（ro.adb.secure=0）：任何能连到 USB/网络的设备都无需确认即可进入 ADB shell，直到切回关闭或停止模块。确定继续？")) { cancel(); return; }
     } else if (next === "privileged") {
-      if (!window.confirm("“仅特权”只让经本模块 Tailscale 地址进入的 ADB 免弹窗（模块代理为这些连接授权），USB/局域网连接仍需系统确认。应用会重启 adbd 并短暂断开现有 ADB；还会自动开启维持 ADB 调试。继续？")) return;
+      if (!window.confirm("“仅特权”只让经本模块 Tailscale 地址进入的 ADB 免弹窗（模块代理为这些连接授权），USB/局域网连接仍需系统确认。应用会重启 adbd 并短暂断开现有 ADB；还会自动开启维持 ADB 调试。继续？")) { cancel(); return; }
     } else if (current === "all") {
-      if (!window.confirm("切回“关闭”会恢复 adbd 密钥认证（ro.adb.secure）并重启 adbd，当前免认证连接将断开。确定？")) return;
+      if (!window.confirm("切回“关闭”会恢复 adbd 密钥认证（ro.adb.secure）并重启 adbd，当前免认证连接将断开。确定？")) { cancel(); return; }
     } else {
-      if (!window.confirm("切换静默调试会重启 adbd 并短暂断开现有 ADB。继续？")) return;
+      if (!window.confirm("切换静默调试会重启 adbd 并短暂断开现有 ADB。继续？")) { cancel(); return; }
     }
   }
 
@@ -482,7 +477,7 @@ async function handleAction(action) {
   busyLabel = "";
   const labels = {
     start: "正在启动服务…",
-    stop: "正在停止服务…",
+    stop: "正在禁用服务…",
     restart: "正在重启服务…",
     enable: "正在启用…",
     disable: "正在禁用…",
@@ -619,6 +614,7 @@ async function handleAction(action) {
   } finally {
     busy = false;
     busyLabel = "";
+    silentDraft = status?.adbd?.silent === "privileged" || status?.adbd?.silent === "all" ? status.adbd.silent : "off";
     renderAll();
   }
 }
@@ -674,14 +670,18 @@ function bindEvents() {
     }
     const silentBtn = event.target.closest("#adb-silent-options button[data-silent]");
     if (silentBtn && !busy) {
-      silentDraft = silentBtn.dataset.silent;
-      renderSettingsPage();
+      const cur = status?.adbd?.silent === "privileged" || status?.adbd?.silent === "all" ? status.adbd.silent : "off";
+      const next = silentBtn.dataset.silent;
+      if (!["off", "privileged", "all"].includes(next) || next === cur) return;
+      silentDraft = next;
+      renderAll();
+      void handleAction("apply-adb-silent");
+      return;
     }
   });
   $("lan-apply").addEventListener("click", () => void handleAction("lan-apply"));
   $("auto-auth").addEventListener("click", () => void handleAction("toggle-auto"));
   $("adb-usb").addEventListener("click", () => void handleAction("toggle-usb-debug"));
-  $("adb-silent-apply").addEventListener("click", () => void handleAction("apply-adb-silent"));
   $("adbd-keep").addEventListener("click", () => void handleAction("toggle-adbd"));
   $("adbd-port-apply").addEventListener("click", () => void handleAction("adbd-port"));
   $("load-diag").addEventListener("click", () => void loadOutput("diagnostics"));

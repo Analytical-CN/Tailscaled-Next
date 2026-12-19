@@ -32,7 +32,7 @@
 - **用户空间模式可用（Rust 转发桥）**：`MODE=userspace` 时 `tailscaled` 以 `--tun=userspace-networking --socks5-server` 运行，自研 `nextd _tun-bridge` 子进程建 TUN、把 `100.64.0.0/10` 路由（table 52，rule 5270，metric 5）接进来并在本地转成 SOCKS5 连接；桥退出自动删路由/网卡，崩溃由 `nextd` 看门狗 1–60 s 退避重启；配置改动可热切换模式（守护重载并重启运行时）。
 - **稳定与自愈**：SIGCHLD 事件驱动 + 10 s 健康巡查；tailscaled 崩溃 1–60 s 退避重启；web 面板自动拉起；Android 无 `/etc/resolv.conf` 时自动关闭 `accept-dns`，不再误报网络异常。
 - **旧状态复用**：首次启动自动复制旧 `kernelsu-tailscaled` 的 `tailscaled.state`，沿用原节点身份与 IP；旧数据不删，可回滚。
-- **维持 ADB 调试（可选，默认关闭）**：在设置页开启后，守护让 adbd 固定在设定端口（默认 `5354`）TCP 监听；重启或系统停掉 adbd 后自动恢复（2–60 s 退避重试）；不写入密钥、不自动配对，首次连接仍由系统弹窗授权；关闭时清除端口并重启 adbd。
+- **维持 ADB 调试（可选，默认关闭）**：在 ADB 页开启后，守护让 adbd 固定在设定端口（默认 `5354`）TCP 监听；重启或系统停掉 adbd 后自动恢复（2–60 s 退避重试）；不写入密钥、不自动配对，首次连接仍由系统弹窗授权；关闭时清除端口并重启 adbd。
 - **隐藏登录助手**：默认无桌面图标、无最近任务；WebUI「打开登录助手」通过 root 显式启动；若 ROM 拦截后台拉起，会临时显示桌面图标兜底，打开后自动收起。
 
 ## 安装
@@ -46,7 +46,7 @@
 
 **首次使用需要绑定一次：**
 
-1. 打开模块 WebUI → 状态页或设置页点「打开登录助手」。
+1. 打开模块 WebUI → 状态页点「打开登录助手」。
    - 正常会直接弹出登录助手（无桌面图标）。
    - 若系统拦截后台拉起，会自动启用临时桌面图标「Tailscaled Next 登录助手」，从桌面点开即可；打开后图标自动隐藏。
 2. 在登录窗口完成一次登录（Microsoft / Google / GitHub 均可；页面上的其他登录方式也可手动点击）。成功后窗口自动关闭，通知栏保留一条低优先级常驻通知「自动恢复已就绪」。
@@ -61,9 +61,10 @@
 
 ## WebUI 页面
 
-- **状态**：结论卡 + 原因 + 主操作（打开面板 / 重启 / 登录 / 启动）、自动恢复登录卡（状态胶囊 + 总开关 + 重试 / 打开助手 / 浏览器登录）、连接信息（设备名、tailnet、在线节点、密钥到期、局域网模式、引擎版本）。
+- **状态**：结论卡 + 原因 + 主操作（打开面板 / 重启 / 登录 / 启动；有「重启服务」时旁边提供「禁用服务」——停止 Tailscale 服务并取消开机自启，之后可点「启动服务」恢复）、自动恢复登录卡（状态胶囊 + 总开关 + 重试 / 打开助手 / 浏览器登录）、连接信息（设备名、tailnet、在线节点、密钥到期、局域网模式、引擎版本）。
 - **引擎**：当前/内置/最新/待应用版本，检查更新、下载并校验、应用并重启、恢复内置引擎。
-- **设置**：局域网访问模式、维持 ADB 调试（开关 / 端口 / 连接命令复制）、服务控制（重启/停止/禁用/启用）、详细诊断与日志（慢路径检查收在这里）、关于卡（版本、作者、GitHub、AGPL-3.0、致谢）。
+- **ADB**：USB 调试总开关（`adb_enabled`）、三段式静默 USB 调试（点选即应用，无独立应用按钮；关闭 / 仅特权（Tailscale）/ 一律允许，危险模式仍有确认）、维持 ADB 调试（开关 / 端口 / 连接命令复制）。
+- **设置**：局域网访问模式、详细诊断与日志（慢路径检查收在这里）、关于卡（版本、作者、GitHub、AGPL-3.0、致谢）。页面服务控制已移除（重启/禁用服务在状态页主操作旁，禁用模块在 KernelSU 管理器中操作）。
 
 ## 命令与数据
 
@@ -104,7 +105,7 @@ $M adbd-off          # 关闭维持：清除 TCP 端口并重启 adbd
 
 ## USB 调试与静默模式（2026-12-20）
 
-WebUI「设置 → USB 调试」提供两个独立开关（第二个是三段式）：
+WebUI「ADB」页提供两个独立开关（第二个是三段式，点选即应用）：
 
 1. **USB 调试**（总开关，`switch`）：写系统 `Settings.Global.ADB_ENABLED`（`settings put global adb_enabled 1/0`），等同开发者选项里的 USB 调试开关。关闭会立即停止 `adbd` 并清除 `service.adb.tcp.port`，USB、无线与 Tailscale 上的 ADB 全部断开；`维持 ADB 调试` 在总开关关闭期间暂停。可在设备本机面板重新开启。
 2. **静默 USB 调试**（三段式选择）：`off` / `privileged` / `all`。
@@ -156,7 +157,7 @@ SOCKS_LISTEN=127.0.0.1:1055
 # 依赖：Rust 1.100 + aarch64-linux-android target + Android NDK + JDK17 + Android build-tools + Node
 bash scripts/build.sh          # 产物 build/Tailscaled-Next-beta1001.zip
 (cd core && cargo test)        # Rust 单测 29 条（控制面 19 + 转发桥 7 + ADB 策略 3）
-node --test tests/*.test.mjs   # WebUI/模块/多提供方/DNS/隐藏/品牌/转发桥/adbd/USB 调试/自动恢复合并断言 34 条
+node --test tests/*.test.mjs   # WebUI/模块/多提供方/DNS/隐藏/品牌/转发桥/adbd/USB 调试/自动恢复合并/ADB 页断言 35 条
 bash scripts/deploy.sh         # 热部署到 USB 设备（默认 HA2A00BA）
 bash scripts/rollback.sh       # 回滚到 kernelsu-tailscaled
 ```

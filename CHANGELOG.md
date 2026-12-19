@@ -88,11 +88,19 @@
 - 将设置页的「自动恢复登录」开关卡合并到状态页的自动恢复登录卡：标题行「标题 + 状态胶囊 + 总开关」（新增 `.card-title .pill { margin-left: auto; }`），操作区共用 `auth-actions`（打开登录助手 / 立即重试自动恢复 / 在浏览器打开登录页），移除 `settings-auth-actions`；设置页不再有自动恢复登录卡。服务控制与诊断日志暂留设置页未动（待讨论）。
 - 测试 Node 34/34（新增合并归属断言）；README/CHANGELOG/scope/verification §16 同步。
 
+### WebUI：ADB 独立页、静默模式点选即应用、服务控制精简（2026-12-20 凌晨）
+
+- 新增底部第四个页签「ADB」（`#page-adb`）：原设置页的「USB 调试」卡与「维持 ADB 调试」卡整体迁入，`app.js` 新增 `renderAdbPage()`，底部导航改 4 列（`repeat(4, 1fr)`）。
+- 三段式「静默 USB 调试」去掉「应用静默模式」按钮（`adb-silent-apply`）：点选「关闭 / 仅特权（Tailscale）/ 一律允许」后直接按原确认流程应用（危险模式仍二次确认，取消则回到当前值），操作结束以实际状态回填选中项。
+- 删除设置页「服务控制」卡（不再提供 `停止服务` / `禁用模块` / `启用模块` 按钮，禁用模块交给 KernelSU 管理器）：Home 状态页主操作区在「重启服务」旁新增「禁用服务」（`stop`：停止服务并取消开机自启，带确认，随后主操作变为「启动服务」）；顺带消除 `starting / daemon-down` 时主/次操作重复出现「重启服务」的问题。
+- 布局现状：状态（结论 + 自动恢复登录合并卡 + 连接信息）/ 引擎（版本与更新）/ 设置（局域网访问模式 + 详细诊断与日志 + 关于）/ ADB（USB 调试 + 三段静默 + 维持 ADB 调试）。
+- 测试 Node 35/35（更新 `secondary actions` 断言新增 `stop/禁用服务`，USB 卡断言改为无 `adb-silent-apply` 且存在即时 `handleAction("apply-adb-silent")`，新增 ADB 页归属与服务控制移除断言）；README / scope / verification §17 同步。
+
 ### 打包与发行
 
 - 模块元数据：`updateJson` 指向本仓库 `update.json`；新增 `update.json` 更新通道。
 - 许可切换为 **AGPL-3.0-only**（`LICENSE`、`module.yaml`、关于卡、APK `assets/LICENSE`），第三方组件许可保留在 `NOTICE` / `Tailscale-LICENSE.txt`。
-- 新增构建/部署/回滚脚本与测试：Rust 29 条、Node 34 条。
+- 新增构建/部署/回滚脚本与测试：Rust 29 条、Node 35 条。
 - 登录助手 APK 随模块包分发，安装脚本与守护自动完成授权与豁免配置。
 
 ### 已知限制
