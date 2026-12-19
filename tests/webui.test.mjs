@@ -250,3 +250,44 @@ test("ADB has its own page and home shows disable-service beside restart", () =>
   assert.match(appJs, /action === "stop"/);
   assert.match(appJs, /禁用服务会停止 Tailscale 服务并取消开机自启/);
 });
+
+test("page section tags stay balanced", () => {
+  for (const tag of ["div", "section", "button", "nav", "main", "ol", "dl", "p"]) {
+    const open = (indexHtml.match(new RegExp(`<${tag}\\b`, "g")) || []).length;
+    const close = (indexHtml.match(new RegExp(`</${tag}>`, "g")) || []).length;
+    assert.equal(open, close, `unbalanced <${tag}> tags (${open} open vs ${close} close)`);
+  }
+  const pages = [...indexHtml.matchAll(/<section id="page-(\w+)" class="page"/g)].map((m) => m[1]);
+  assert.deepEqual(pages, ["status", "engine", "adb", "settings"]);
+});
+
+test("donate card is prominent and opens a zoomable WeChat QR overlay", () => {
+  const asset = path.join(ROOT, "web/assets/donate-wechat.png");
+  assert.ok(fs.existsSync(asset), "missing donate QR asset");
+  const buf = fs.readFileSync(asset);
+  assert.deepEqual([...buf.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  assert.ok(buf.length > 50_000 && buf.length < 600_000, `unexpected donate asset size ${buf.length}`);
+
+  const settings = indexHtml.slice(indexHtml.indexOf('id="page-settings"'), indexHtml.indexOf("</main>"));
+  const donateStart = settings.indexOf('id="donate-card"');
+  const aboutStart = settings.indexOf('id="about-card"');
+  assert.ok(donateStart > 0 && aboutStart > donateStart, "donate card should sit above the about card in settings");
+  const donate = settings.slice(donateStart, settings.indexOf("<section", donateStart + 10));
+  assert.match(donate, /支持开发/);
+  assert.match(donate, /微信支付/);
+  assert.match(donate, /Analytical\(\*\*字\)/);
+  assert.match(donate, /<img[^>]*src="\.\/assets\/donate-wechat\.png"[^>]*alt="[^"]*微信支付[^"]*收款码/);
+  assert.match(donate, /data-donate="open"/);
+  assert.doesNotMatch(donate, /https?:\/\//);
+  assert.match(indexHtml, /id="donate-modal"[^>]*role="dialog"[^>]*aria-modal="true"[^>]*hidden/);
+  assert.ok(indexHtml.indexOf('id="donate-modal"') > indexHtml.indexOf("</main>"), "modal should live outside the tab panels");
+  assert.match(indexHtml, /class="donate-close"[^>]*data-donate="close"/);
+  assert.match(appJs, /\[data-donate\]/);
+  assert.match(appJs, /setDonateOpen/);
+  assert.match(appJs, /event\.key === "Escape"/);
+  assert.match(appJs, /document\.body\.style\.overflow/);
+  assert.match(css, /\.donate-card\b/);
+  assert.match(css, /\.donate-modal\[hidden\] \{ display: none; \}/);
+  assert.match(css, /\.donate-qr-btn\b/);
+  assert.match(css, /#07c160/);
+});

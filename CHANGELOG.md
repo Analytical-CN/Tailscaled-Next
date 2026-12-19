@@ -101,11 +101,18 @@
 - 底部导航与页面文档顺序由「状态 / 引擎 / 设置 / ADB」调整为「状态 / 引擎 / ADB / 设置」（`index.html` 交换两个页签按钮与两个页面区块，`app.js` 逻辑不变）。
 - 测试 Node 35/35（在 ADB 页断言中新增 tab 顺序与 section 顺序断言）。
 
+### WebUI：新增「支持开发」醒目入口 + 修复页面嵌套（2026-12-20 凌晨）
+
+- 设置页「关于」卡上方新增绿色高亮「支持开发」卡（`#donate-card`）：微信支付收款码 `web/assets/donate-wechat.png`（原图 1308×1781，174 KB，md5 `7cd5a083…`，收款方 `Analytical(**字)`），含「支持开发」徽标、标题/说明、最大 320 px 二维码按钮（右下角「点击放大」角标）与扫码提示；纯自愿赞助、不影响功能、无外链。
+- 新增全屏放大浮层 `#donate-modal`（`role="dialog"`、`aria-modal`、`hidden` 默认隐藏）：点二维码打开并锁定页面滚动；点遮罩、右上角 × 或按 Esc 关闭。实现只用 `hidden` + `overflow`，未用 `backdrop-filter`（遵守单页离线与低开销断言）。
+- 修复上一轮页签换位造成的 section 嵌套错误（`#page-adb` 后多一个 `</section>`、`#page-settings` 缺闭合，根因是用带缩进前缀的 `</section>` 字符串做块提取误配到 8 空格缩进的关于卡闭合）：已恢复 4 个并列 page section，并新增标签开闭计数回归断言。
+- 测试 Node 37/37（新增 `page section tags stay balanced`、`donate card is prominent and opens a zoomable WeChat QR overlay`：PNG 签名/体积、卡内图片与文案、唯一 `data-donate` 交互、Esc/遮罩关闭、CSS 规则）；README/scope/verification §19 同步。
+
 ### 打包与发行
 
 - 模块元数据：`updateJson` 指向本仓库 `update.json`；新增 `update.json` 更新通道。
 - 许可切换为 **AGPL-3.0-only**（`LICENSE`、`module.yaml`、关于卡、APK `assets/LICENSE`），第三方组件许可保留在 `NOTICE` / `Tailscale-LICENSE.txt`。
-- 新增构建/部署/回滚脚本与测试：Rust 29 条、Node 35 条。
+- 新增构建/部署/回滚脚本与测试：Rust 29 条、Node 37 条。
 - 登录助手 APK 随模块包分发，安装脚本与守护自动完成授权与豁免配置。
 
 ### 已知限制

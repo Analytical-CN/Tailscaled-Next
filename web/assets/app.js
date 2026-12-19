@@ -701,6 +701,24 @@ function bindEvents() {
       }
     }
   });
+  // 支持开发收款码放大浮层
+  const donateModal = $("donate-modal");
+  const setDonateOpen = (open) => {
+    if (!donateModal) return;
+    donateModal.hidden = !open;
+    document.body.style.overflow = open ? "hidden" : "";
+  };
+  document.addEventListener("click", (event) => {
+    const trigger = event.target.closest("[data-donate]");
+    if (trigger) {
+      setDonateOpen(trigger.dataset.donate === "open");
+      return;
+    }
+    if (donateModal && !donateModal.hidden && event.target === donateModal) setDonateOpen(false);
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && donateModal && !donateModal.hidden) setDonateOpen(false);
+  });
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") {
       if (!busy) void loadStatus(false, true);

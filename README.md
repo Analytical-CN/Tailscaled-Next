@@ -64,7 +64,7 @@
 - **状态**：结论卡 + 原因 + 主操作（打开面板 / 重启 / 登录 / 启动；有「重启服务」时旁边提供「禁用服务」——停止 Tailscale 服务并取消开机自启，之后可点「启动服务」恢复）、自动恢复登录卡（状态胶囊 + 总开关 + 重试 / 打开助手 / 浏览器登录）、连接信息（设备名、tailnet、在线节点、密钥到期、局域网模式、引擎版本）。
 - **引擎**：当前/内置/最新/待应用版本，检查更新、下载并校验、应用并重启、恢复内置引擎。
 - **ADB**：USB 调试总开关（`adb_enabled`）、三段式静默 USB 调试（点选即应用，无独立应用按钮；关闭 / 仅特权（Tailscale）/ 一律允许，危险模式仍有确认）、维持 ADB 调试（开关 / 端口 / 连接命令复制）。
-- **设置**：局域网访问模式、详细诊断与日志（慢路径检查收在这里）、关于卡（版本、作者、GitHub、AGPL-3.0、致谢）。页面服务控制已移除（重启/禁用服务在状态页主操作旁，禁用模块在 KernelSU 管理器中操作）。
+- **设置**：局域网访问模式、详细诊断与日志（慢路径检查收在这里）、支持开发（微信支付收款码高亮卡，点击放大）、关于卡（版本、作者、GitHub、AGPL-3.0、致谢）。页面服务控制已移除（重启/禁用服务在状态页主操作旁，禁用模块在 KernelSU 管理器中操作）。
 
 ## 命令与数据
 
@@ -157,12 +157,16 @@ SOCKS_LISTEN=127.0.0.1:1055
 # 依赖：Rust 1.100 + aarch64-linux-android target + Android NDK + JDK17 + Android build-tools + Node
 bash scripts/build.sh          # 产物 build/Tailscaled-Next-beta1001.zip
 (cd core && cargo test)        # Rust 单测 29 条（控制面 19 + 转发桥 7 + ADB 策略 3）
-node --test tests/*.test.mjs   # WebUI/模块/多提供方/DNS/隐藏/品牌/转发桥/adbd/USB 调试/自动恢复合并/ADB 页断言 35 条
+node --test tests/*.test.mjs   # WebUI/模块/多提供方/DNS/隐藏/品牌/转发桥/adbd/USB 调试/自动恢复合并/ADB 页/支持开发/标签平衡断言 37 条
 bash scripts/deploy.sh         # 热部署到 USB 设备（默认 HA2A00BA）
 bash scripts/rollback.sh       # 回滚到 kernelsu-tailscaled
 ```
 
 `vendor/` 需要放置上游 v2.0.7 Release 的引擎文件（`tailscale-arm64`、`tailscaled-arm64` 与 `VERSION.txt`），SHA-256 记录在 `vendor/upstream-sha256.txt`（源码仓库不提交二进制）。用户空间转发桥与守护在同一 `core` 工程内编译为单个 `nextd` 二进制，由 `nextd _tun-bridge` 子进程模式运行（不再分发第二个二进制）。登录助手 APK 位于 `auth-app/`，用 `auth-app/build.sh` 手工构建（aapt2 + javac + d8 + apksigner，无 Gradle）。
+
+## 支持开发
+
+设置页「关于」上方有醒目的「支持开发」卡，展示微信支付收款码（`web/assets/donate-wechat.png`，收款方显示 `Analytical(**字)`）。点按二维码会打开全屏放大浮层（点遮罩、右上角 × 或按 Esc 关闭）；用另一台设备扫码，或放大后截图在微信「扫一扫 → 相册」识别。纯自愿赞助，不影响模块任何功能。
 
 ## 致谢
 

@@ -142,7 +142,6 @@
           <p id="adbd-hint" class="muted small"></p>
         </div>
       </section>
-      </section>
 
       <section id="page-settings" class="page" aria-label="设置" hidden>
         <div class="card">
@@ -168,6 +167,17 @@
           </div>
           <pre id="diag-output" class="output" hidden></pre>
         </div>
+
+        <section class="card donate-card" id="donate-card" aria-label="支持开发">
+          <span class="donate-badge">支持开发</span>
+          <h2 class="donate-title">喜欢就用微信支持一下</h2>
+          <p class="donate-sub">微信支付 · 收款方 Analytical(**字) · 自愿赞助，不影响任何功能</p>
+          <button type="button" class="donate-qr-btn" id="donate-qr-btn" data-donate="open" aria-label="放大微信收款码">
+            <img class="donate-qr" src="./assets/donate-wechat.png" alt="微信支付支持开发收款码（Analytical(**字)）" width="1308" height="1781" decoding="async" />
+            <span class="donate-zoom">点击放大</span>
+          </button>
+          <p class="donate-tip">用另一台设备扫码；或点图放大后截图，在微信「扫一扫 → 相册」识别</p>
+        </section>
 
         <section class="card about" id="about-card" aria-label="关于">
           <div class="about-hero">
@@ -207,6 +217,7 @@
           </div>
           <p class="about-note">状态与配置仅保存在设备本地；模块不收集、不上传你的登录凭据或流量。核心控制逻辑以 Rust 编写，数据面复用 Tailscale 引擎。</p>
         </section>
+      </section>
     </main>
 
     <nav class="tabbar" aria-label="主导航">
@@ -227,6 +238,12 @@
         <span>设置</span>
       </button>
     </nav>
+
+    <div id="donate-modal" class="donate-modal" role="dialog" aria-modal="true" aria-label="支持开发收款码" hidden>
+      <button type="button" class="donate-close" data-donate="close" aria-label="关闭收款码">×</button>
+      <img src="./assets/donate-wechat.png" alt="微信支付支持开发收款码（Analytical(**字)）" width="1308" height="1781" decoding="async" />
+      <p class="donate-modal-tip">用另一台设备微信扫码；或截图后在微信「扫一扫 → 相册」识别</p>
+    </div>
   </div>
   <script type="module" src="./assets/app.js"></script>
 </body>

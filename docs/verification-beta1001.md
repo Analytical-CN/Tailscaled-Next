@@ -372,3 +372,13 @@
 - 调整：`web/index.html` 交换 tabbar 中 `data-tab="settings"` 与 `data-tab="adb"` 按钮、以及 `#page-settings` 与 `#page-adb` 两个 section，顺序变为 状态 / 引擎 / ADB / 设置；`app.js`/`logic.js`/`style.css` 无改动（`setTab` 按 `data-tab` 切换，不依赖顺序）。
 - 测试：Node 35/35（`ADB has its own page...` 新增正则断言 tab 顺序 `["status","engine","adb","settings"]`、page section 顺序一致、`#page-adb` 位于 `#page-settings` 之前）。
 - 部署：仅推送 `webroot/index.html` 并重建 manifest；未重启守护。
+
+
+## 19. WebUI：新增「支持开发」入口 + 修复页面嵌套（2026-12-20 凌晨）
+
+- 资源：`web/assets/donate-wechat.png` 复制自用户提供的微信支付收款码图（1308×1781 RGBA PNG，174 KB，md5 `7cd5a083f5d4a56d0dcef54f95d00d4d`），未重编码/未裁剪，保证二维码可扫。
+- 布局：设置页在关于卡上方插入 `#donate-card.donate-card`（绿色高亮：`#07c160` 徽标 + 径向渐变底 + 1.5 px 绿色描边）；二维码按钮 `#donate-qr-btn[data-donate="open"]` 最大宽 320 px（`min(78vw, 320px)`），全屏浮层 `#donate-modal` 位于 `</main>` 外、默认 `hidden`，含关闭按钮 `[data-donate="close"]` 与提示文案。
+- 交互（`app.js`）：`document` 级 `[data-donate]` 点击代理打开/关闭浮层；打开时 `document.body.style.overflow = "hidden"`，点遮罩（`event.target === donateModal`）或 Esc 关闭；未改动任何命令/状态。
+- 缺陷修复：上一轮换位的 `web/index.html` 存在多余/缺失 `</section>`（`#page-adb` 后两个闭合、`#page-settings` 未闭合），本轮已修正；Python `html.parser` 栈校验无错误/无未闭合。测试新增标签开闭计数断言防止复发。
+- 测试：Node 37/37（新增 2 条：标签平衡、支持开发卡/PNG/浮层交互与 CSS）；`node --check` 通过。
+- 限制：未做真机截图/点击验证；未实际扫码验证（二维码原图未改动，风险仅在显示尺寸：随手扫建议点图放大）。

@@ -35,7 +35,7 @@ cp "$BASE/vendor/tailscaled-arm64" "$MOD/bin/tailscaled"
 cp "$BASE/vendor/VERSION.txt" "$MOD/engine-version"
 cp "$BASE/tailscale/config/module.conf" "$MOD/tailscale/config/"
 cp "$BASE/web/index.html" "$MOD/webroot/index.html"
-cp "$BASE/web/assets/app.js" "$BASE/web/assets/logic.js" "$BASE/web/assets/style.css" "$MOD/webroot/assets/"
+cp "$BASE/web/assets/"* "$MOD/webroot/assets/"
 cp "$APK" "$MOD/auth/tailscaled-next-auth.apk"
 
 # Verify the bundled Tailscale engine payload matches the pinned upstream hashes.
