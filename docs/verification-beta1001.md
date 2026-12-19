@@ -209,3 +209,33 @@
 - 未验证：荣耀 / vivo 等其它 ROM 上的 `ctl.restart adbd` 与属性行为；系统关闭 USB 调试时的表现（预期进入 `failed` 退避）；长时间守护运行。
 
 **回滚**：`git revert <本轮 commit>`，或在 WebUI 关闭「维持 ADB 调试」开关（关闭本身会清除 TCP 端口并停止 TCP adbd）。
+
+
+## 13. 转发桥瓶颈修复与性能（L2，23:00–23:45）
+
+**档位**：L2（改动常驻转发桥热路径 + 吞吐宣称）。测量环境：Y700 TB322FC / Android 16 / SukiSU；隔离基准：独立 `tsbench0`（`10.99.0.0/24`，table 52，不触碰原生 Tailscale），本机 C SOCKS5 服务（127.0.0.1:11090）+ `benchsocks` 32 MiB 单流/8 流客户端，`performance` 调频，warm-up 2–4 MiB 丢弃。
+
+**改动**：
+- `core/src/tunbridge/mod.rs`：`compute_timeout` 增加 `can_drain` / `can_push` / `need_close` / `need_cleanup` 立即唤醒（前一版在数据/状态变化后可能睡到 60 s keep-alive）；`Flow.app_eof` 在 CloseWait 且接收缓冲排空后清除 `out_tx`，pump 写线程排空并 `shutdown(SHUT_WR)` 到 SOCKS 上游。
+- `core/src/tunbridge/tun.rs`：`write_packet` 把 `WouldBlock` 从“当成功丢弃”改为 `poll(POLLOUT,100ms)` 重试，超时返回 `TimedOut`。
+
+**证据链**：
+```
+改动：修复主循环唤醒遗漏、应用 FIN 半关闭传播、TUN 写区满静默丢包 @ core/src/tunbridge/mod.rs:346-400,690-735 core/src/tunbridge/tun.rs:102-135
+目标 / 约束：userspace 桥不再出现秒级停顿；下载/上传吞吐与 CPU；不改变协议/路由/安全边界；native 路径零影响
+前后对比：同机隔离基准（32 MiB 单流，n=3，warm-up 后）：
+  前（a218730）：32 MiB 下载 >60 s 超时未完成；1 MiB 上传数据 2 ms 收完但 EOF 等待 3.1 s（更大传输更久/挂起）
+  后（最终精简版）：下载 0.170/0.176/0.174 s（中位 0.174 s ≈184 MB/s，CPU 17/18/17 ticks）；上传 0.046/0.256/0.049 s（中位 0.049 s ≈658 MB/s，1 次 0.256 s 长尾）；64 KiB 上传 write 0 ms + EOF 1 ms；8 流下载 64 MiB 0.514 s（124 MB/s）；8 流上传 32 MiB 0.046 s（698 MB/s）；全部 bad=0
+证据：设备脚本 measure3.sh / measure_up.sh / 线程 ticks；原始 32 MiB 下载与 4 MiB 上传在 60–100 s 内无输出（超时）；最终版输出见上
+副作用/未验证：上传偶发 ~0.25 s 长尾未定位；样本 n=3（未达 L2 的 ≥16 独立复制）；本轮未复测真实 tailscaled userspace 端到端；诊断中 vivo（ba9c11e）掉线，未再使用
+回滚：git revert <本轮 commit>
+```
+
+**未保留的尝试（均被测量否决）**：TUN 写缓冲复用（A/B 9 次/组：中位 0.172 s vs 0.177 s、17 vs 18 ticks，<10%）；读批量 16 vs 128（吞吐无显著差）；块 16 KiB vs 64 KiB（下载 0.172 vs 0.173 s）；默认 vs 禁用 smoltcp 延迟 ACK/Nagle（无显著差且上传噪声更大）。均按回滚处理，不在最终 diff 中。
+
+**稳定性判定**：
+- 目标条件：Y700 / Android 16 / SukiSUroot / `tsbench0` 独立 TUN + 本机 SOCKS5 `127.0.0.1:11090` / `benchsocks` 32 MiB 1 流及 8 流 / 负载前后 `performance` 调频 / warm-up 后测量。
+- 适用范围：`docs/scope.md` §1/§5/§7（目标条件 ⊆ 适用范围：是）。
+- 实际执行：最终版通过 10 / 共 10（3×下载 + 3×上传 + 64 KiB 上传 1 + 8 流下载 1 + 8 流上传 1 + 64 KiB 关闭 1；早期原始版 0/2：32 MiB 下载 60 s 超时、4 MiB 上传 100 s 超时）。
+- 失败明细：无（原版挂起归 F1 代码缺陷，已修）。
+- 结论：正确性与吞吐修复通过；真实 tailscaled userspace 端到端复测列入未验证项。

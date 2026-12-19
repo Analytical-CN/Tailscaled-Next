@@ -62,3 +62,11 @@
 - 授权边界：只维护监听；RSA 授权仍由 adbd 与 `/data/misc/adb/adb_keys` 管理，不写入密钥、不自动操作授权弹窗、不做 `adb pair`。adbd 监听所有接口，用户应只信任自己的调试机。
 - 验证（Y700 TB322FC / Android 16）：`adbd-on` 在已监听时不重启（PID 不变）；`adbd-port` 5355↔5354 切换 2 s 内重启 adbd 并切换监听；`adbd-off` 清除属性并停止 TCP 监听；`setprop ctl.stop adbd` 模拟系统停用后 4.2 s 自动恢复并重连 USB adb；`adb connect 100.115.103.14:5354` 成功。
 - 未验证：其它 ROM（荣耀 / vivo）上 `ctl.restart adbd` 与属性行为；长时间守护运行；系统关闭 USB 调试时的表现（预期进入 `failed` 退避）。
+
+
+## 7. 转发桥事件循环修复与吞吐（2026-12-19 晚）
+
+- 修复范围：`nextd _tun-bridge` 主循环唤醒条件（`can_drain/can_push/need_close/need_cleanup`）、应用 FIN→SOCKS 半关闭传播（`app_eof`）、TUN 写 `EAGAIN` 重试（`poll(POLLOUT,100ms)`）。协议、路由、安全边界不变。
+- 隔离基准结果（Y700 TB322FC/Android 16/SukiSU，独立 `tsbench0` + `10.99.0.0/24` table 52，本机 SOCKS5 127.0.0.1，performance 调频，warm-up 后 3 次 32 MiB 单流）：下载 0.174 s 中位（~184 MB/s，17–18 ticks/32 MiB）；上传 0.049 s 中位（~658 MB/s，偶发 0.256 s）；64 KiB 上传关闭 1 ms；8 流下载 64 MiB/0.514 s（124 MB/s）、8 流上传 32 MiB/0.046 s。原始 `a218730` 在同基准下 32 MiB 下载 >60 s 未完成、上传 EOF 关闭挂起（1 MiB 数据 2 ms 收完后等待 3.1 s 或更久）。
+- 测量限制：仅 Y700、单机隔离基准（不经 tailscaled/尾网）；样本 3 次/配置，未达 L2 的 ≥16 独立复制；绝对吞吐不代表真实 `userspace-networking` 端到端上限。真实 tailscaled userspace 路径本轮未复测。
+- 遗留：32 MiB 上传偶发约 0.25 s 长尾（约 1/3–1/4 次数），根因未定位（疑 TCP 重传/调度）；不影响正确性（`bad=0`）。

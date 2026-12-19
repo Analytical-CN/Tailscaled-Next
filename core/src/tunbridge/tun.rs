@@ -100,15 +100,31 @@ impl Drop for Tun {
 
 /// Best-effort single-packet write through a TUN fd.
 pub fn write_packet(fd: RawFd, data: &[u8]) -> io::Result<()> {
-    let n = unsafe { libc::write(fd, data.as_ptr() as *const libc::c_void, data.len()) };
-    if n < 0 {
-        let err = io::Error::last_os_error();
-        if err.kind() == io::ErrorKind::WouldBlock || err.kind() == io::ErrorKind::Interrupted {
+    loop {
+        let n = unsafe { libc::write(fd, data.as_ptr() as *const libc::c_void, data.len()) };
+        if n >= 0 {
             return Ok(());
         }
-        return Err(err);
+        let err = io::Error::last_os_error();
+        match err.kind() {
+            io::ErrorKind::Interrupted => continue,
+            io::ErrorKind::WouldBlock => {
+                // Never drop a packet on a full TUN queue: smoltcp assumes the
+                // TxToken consumed it, so dropping forces an RTO retransmit
+                // or loses a FIN/ACK. Wait for writability instead.
+                let mut pfd = libc::pollfd { fd, events: libc::POLLOUT, revents: 0 };
+                let rc = unsafe { libc::poll(&mut pfd, 1, 100) };
+                if rc > 0 {
+                    continue;
+                }
+                if rc < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "tun write queue full"));
+            }
+            _ => return Err(err),
+        }
     }
-    Ok(())
 }
 
 // ---------------------------------------------------------------------------

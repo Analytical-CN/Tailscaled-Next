@@ -127,6 +127,8 @@ SOCKS_LISTEN=127.0.0.1:1055
 
 用户空间转发桥（`MODE=userspace`）空闲稳态：30 s 采样 CPU ticks **0**、自愿上下文切换 **0**（优化前同条件 14 ticks / 5835 次），常驻内存约 4.5 MB；真实 tailscaled 下 TCP 与 UDP 均通过（DERP 中继路径吞吐波动大，不作数据面结论）。完整证据与限制见 [docs/verification-beta1001.md](docs/verification-beta1001.md)。
 
+**转发桥瓶颈修复（2026-12-19 晚，`nextd _tun-bridge`）**：修复主循环在 smoltcp 可推进状态（待喂数据/待排空/CloseWait/Closed/TimeWait）下仍休眠到 60 s 定时器、应用侧 FIN 未半关闭上游 SOCKS 连接、TUN 写队列满时静默丢包三处缺陷。Y700 隔离基准（本机 TUN + 本机 SOCKS5，performance 调频，32 MiB 单流）：下载 **0.174 s（约 184 MB/s，桥 CPU 17–18 ticks/32 MiB）**，上传 **0.046–0.049 s（约 660–700 MB/s，偶发 0.25 s 长尾）**，64 KiB 上传关闭 **1 ms**；8 并发下载 64 MiB 0.514 s（124 MB/s）、8 并发上传 32 MiB 0.046 s。修复前同环境 1 MiB 上传 EOF 关闭需等 3.1 s（更大传输更久/挂起），32 MiB 下载 >60 s 未完成。
+
 ## 适用范围
 
 详见 [docs/scope.md](docs/scope.md)。要点：Y700 TB322FC / Android 16 / SukiSU 实测；arm64 only；`MODE=native` 走官方引擎内建 TUN；`MODE=userspace` 由自研 Rust 桥接管 `100.64.0.0/10`（仅 IPv4；UDP 依赖 tailscaled 的 SOCKS5 `UDP ASSOCIATE` 支持）；手动更新的官方引擎不带本项目的 LAN 兼容补丁（失败自动回滚，可恢复内置引擎）；自动恢复依赖登录助手保存的会话与网络可达登录服务。
@@ -137,7 +139,7 @@ SOCKS_LISTEN=127.0.0.1:1055
 # 依赖：Rust 1.100 + aarch64-linux-android target + Android NDK + JDK17 + Android build-tools + Node
 bash scripts/build.sh          # 产物 build/Tailscaled-Next-beta1001.zip
 (cd core && cargo test)        # Rust 单测 26 条（控制面 19 + 转发桥 7）
-node --test tests/*.test.mjs   # WebUI/模块/多提供方/DNS/隐藏/品牌/转发桥/adbd 断言 25 条
+node --test tests/*.test.mjs   # WebUI/模块/多提供方/DNS/隐藏/品牌/转发桥/adbd 断言 28 条
 bash scripts/deploy.sh         # 热部署到 USB 设备（默认 HA2A00BA）
 bash scripts/rollback.sh       # 回滚到 kernelsu-tailscaled
 ```

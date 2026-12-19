@@ -55,11 +55,19 @@
 - 授权边界：不改 `adb_keys`、不自动点授权弹窗、不执行 `adb pair`；首次连接仍需系统 RSA 授权。不要与其它修改 adbd 端口的脚本同时作为写者。
 - 已知限制：Y700 实测；其它 ROM 的 `ctl.restart adbd` 行为未验证；系统关闭 USB 调试或拦截属性写入时进入 `failed` 退避。
 
+### 用户空间转发桥事件循环修复与吞吐（2026-12-19 晚）
+
+- 修复主循环 `poll` 超时遗漏：新增 `can_drain`（smoltcp 可读且通道可写）、`can_push`（待推送远端数据且发送缓冲有空）、`need_close`（CloseWait 待半关闭处理）、`need_cleanup`（Closed/TimeWait）唤醒条件；此前在数据收完/FIN 到达后循环可休眠到最长 60 s（keep-alive）定时器，表现为上传 EOF 卡 3–11 s 甚至不返回、下载挂起。
+- 修复应用侧 FIN 未传播：`app_eof` 在 smoltcp 进入 CloseWait 且接收缓冲排空后丢弃 `out_tx`，让 pump 写线程排空队列并 `shutdown(SHUT_WR)` 到 SOCKS 上游，上游 EOF 再回传 FIN 给应用（半关闭语义）。
+- 修复 `write_packet` 在 TUN 写队列满（`EAGAIN`）时当作成功静默丢包：改为 `poll(POLLOUT)` 100 ms 重试，超时返回错误由调用方处理，避免 smoltcp 误以为已发送导致 RTO 重传或丢 FIN/ACK。
+- 真机隔离基准（Y700 TB322FC / Android 16 / SukiSU，`tsbench0` 独立 TUN + 本机 SOCKS5，performance 调频，32 MiB 单流，warm-up 后 3 次）：下载 0.170/0.176/0.174 s（中位 0.174 s ≈184 MB/s；桥 CPU 17–18 ticks/32 MiB）；上传 0.046/0.256/0.049 s（中位 0.049 s ≈658 MB/s，偶发 0.256 s 长尾）；64 KiB 上传 write 0 ms + EOF 1 ms；8 并发下载 64 MiB 0.514 s（124 MB/s）、8 并发上传 32 MiB 0.046 s。修复前：1 MiB 上传数据 2 ms 收完但 EOF 卡 3.1 s，32 MiB 下载 >60 s 超时未完成。
+- 未保留的尝试（A/B 未达 ≥10% 显著收益，均已回退）：TUN 写缓冲复用（-3% 内）、读批量 16 vs 128、数据块 16 KiB vs 64 KiB、关闭 smoltcp 延迟 ACK/Nagle。上传偶发 0.25 s 左右长尾未定位（TCP 重传/调度）；本轮未复测真实 tailscaled userspace 路径。
+
 ### 打包与发行
 
 - 模块元数据：`updateJson` 指向本仓库 `update.json`；新增 `update.json` 更新通道。
 - 许可切换为 **AGPL-3.0-only**（`LICENSE`、`module.yaml`、关于卡、APK `assets/LICENSE`），第三方组件许可保留在 `NOTICE` / `Tailscale-LICENSE.txt`。
-- 新增构建/部署/回滚脚本与测试：Rust 26 条、Node 25 条。
+- 新增构建/部署/回滚脚本与测试：Rust 26 条、Node 25 条（转发桥回归断言后为 Node 28 条）。
 - 登录助手 APK 随模块包分发，安装脚本与守护自动完成授权与豁免配置。
 
 ### 已知限制

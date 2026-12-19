@@ -200,6 +200,7 @@ struct Flow {
     in_pending: Vec<u8>,
     stop: Arc<AtomicBool>,
     remote_eof: bool,
+    app_eof: bool,
     fin_sent: bool,
     dead: bool,
     created_ms: u64,
@@ -360,8 +361,28 @@ fn compute_timeout(
         consider(now_ms.saturating_add(delay.total_millis()));
     }
     for f in flows {
-        if f.dial_rx.is_some() && !f.dead {
+        if f.dead {
+            continue;
+        }
+        if f.dial_rx.is_some() {
             consider(f.created_ms.saturating_add(DIAL_TIMEOUT_MS));
+            continue;
+        }
+        // The main loop must not sleep while a socket can make progress: the
+        // upload direction (smoltcp drained into the SOCKS channel), queued
+        // remote data waiting for smoltcp send-buffer space, an app FIN in
+        // CLOSE-WAIT that still needs propagating, or a socket that is ready
+        // to be reaped. Without these the loop could wait up to the 60 s
+        // keep-alive before handling the state change (previously observed as
+        // multi-second stalls on upload completion / idle).
+        let sock = sockets.get::<tcp::Socket>(f.handle);
+        let st = sock.state();
+        let can_drain = sock.can_recv() && f.out_retry.is_none() && f.out_tx.is_some();
+        let can_push = !f.in_pending.is_empty() && sock.can_send();
+        let need_close = !f.app_eof && st == TcpState::CloseWait && !sock.can_recv();
+        let need_cleanup = st == TcpState::Closed || st == TcpState::TimeWait;
+        if can_drain || can_push || need_close || need_cleanup {
+            consider(now_ms);
         }
     }
     for f in udp_flows {
@@ -499,6 +520,7 @@ fn run(args: Args) -> Result<(), String> {
                                             in_pending: Vec::new(),
                                             stop: Arc::new(AtomicBool::new(false)),
                                             remote_eof: false,
+                                            app_eof: false,
                                             fin_sent: false,
                                             dead: false,
                                             created_ms: now_ms,
@@ -657,6 +679,18 @@ fn run(args: Args) -> Result<(), String> {
                     }
                     Err(_) => break,
                 }
+            }
+            // App half-closed (FIN): once everything buffered from smoltcp has
+            // been handed to the pump, drop the outbound channel so the writer
+            // drains queued chunks and shutdown(SHUT_WR) reaches the SOCKS peer.
+            if !flows[i].app_eof
+                && !flows[i].remote_eof
+                && sock.state() == TcpState::CloseWait
+                && !sock.can_recv()
+                && flows[i].out_retry.is_none()
+            {
+                flows[i].app_eof = true;
+                flows[i].out_tx = None;
             }
             if flows[i].remote_eof && flows[i].in_pending.is_empty() && !flows[i].fin_sent && sock.state() != TcpState::Closed {
                 sock.close();
