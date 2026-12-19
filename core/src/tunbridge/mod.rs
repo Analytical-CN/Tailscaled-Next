@@ -1,13 +1,13 @@
-//! `tsnext-tun` — Rust userspace tunnel bridge for `MODE=userspace`.
+//! Rust userspace tunnel bridge for `MODE=userspace` (runs as the
+//! `nextd _tun-bridge` child mode).
 //!
-//! Owns one TUN interface (default `tailscale0`), routes `100.64.0.0/10`
-//! (Tailscale's CGNAT range) into it with metric 5, terminates TCP flows with
-//! the smoltcp stack and forwards them through the local tailscaled SOCKS5
-//! endpoint (`SOCKS_LISTEN`, default 127.0.0.1:1055). UDP datagrams use a
-//! SOCKS5 UDP ASSOCIATE session and are relayed as raw IPv4 packets.
-//!
-//! The daemon (`nextd`) spawns this binary as a child for userspace mode and
-//! supervises it; keep the exit code and stderr messages meaningful.
+//! Owns one TUN interface (`TUN_NAME`, default `tailscale0`), routes
+//! `100.64.0.0/10` (Tailscale's CGNAT range) into it through table 52 /
+//! rule 5270, terminates TCP flows with the smoltcp stack and forwards them
+//! through the local tailscaled SOCKS5 endpoint (`SOCKS_LISTEN`). UDP
+//! datagrams use a SOCKS5 UDP ASSOCIATE session and are relayed as raw IPv4
+//! packets. The daemon spawns `current_exe() _tun-bridge` as a supervised
+//! child so a bridge crash cannot take `nextd` down with it.
 
 mod socks;
 mod tun;
@@ -27,10 +27,14 @@ use smoltcp::socket::tcp::{self, SocketBuffer, State as TcpState};
 use smoltcp::time::{Duration as SmolDuration, Instant as SmolInstant};
 use smoltcp::wire::{HardwareAddress, IpAddress, IpCidr, Ipv4Address};
 
-const DEFAULT_MTU: usize = 1280;
-const DEFAULT_TUN_ADDR: Ipv4Addr = Ipv4Addr::new(100, 100, 100, 1);
-const DEFAULT_ROUTE: &str = "100.64.0.0/10";
-const DEFAULT_METRIC: u16 = 5;
+/// Shared bridge constants (also exported for status/diagnostics so there is a
+/// single source of truth for the route/table/rule/metric values).
+pub const ROUTE_CIDR: &str = "100.64.0.0/10";
+pub const ROUTE_METRIC: u16 = 5;
+pub const ROUTE_TABLE: &str = "52";
+pub const RULE_PREF: &str = "5270";
+pub const MTU: usize = 1280;
+const TUN_ADDR: Ipv4Addr = Ipv4Addr::new(100, 100, 100, 1);
 const TCP_BUF: usize = 32768;
 const MAX_TCP_FLOWS: usize = 32;
 const TCP_PENDING_MAX: usize = 256 * 1024;
@@ -48,6 +52,47 @@ fn log(msg: &str) {
     eprintln!("tsnext-tun: {msg}");
 }
 
+/// Eventfd used by pump threads to wake the single poll loop immediately when
+/// data or a dial result arrives, replacing the former 5 ms fixed polling.
+struct Waker {
+    fd: RawFd,
+}
+
+impl Waker {
+    fn new() -> Result<Arc<Waker>, String> {
+        let fd = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
+        if fd < 0 {
+            return Err(format!("eventfd: {}", io::Error::last_os_error()));
+        }
+        Ok(Arc::new(Waker { fd }))
+    }
+
+    fn fd(&self) -> RawFd {
+        self.fd
+    }
+
+    fn wake(&self) {
+        let v: u64 = 1;
+        let _ = unsafe { libc::write(self.fd, &v as *const u64 as *const libc::c_void, 8) };
+    }
+
+    fn drain(&self) {
+        let mut v: u64 = 0;
+        loop {
+            let n = unsafe { libc::read(self.fd, &mut v as *mut u64 as *mut libc::c_void, 8) };
+            if n != 8 {
+                break;
+            }
+        }
+    }
+}
+
+impl Drop for Waker {
+    fn drop(&mut self) {
+        unsafe { libc::close(self.fd) };
+    }
+}
+
 struct Args {
     tun: String,
     socks: SocketAddr,
@@ -57,42 +102,39 @@ struct Args {
     metric: u16,
 }
 
-fn parse_args() -> Result<Args, String> {
-    let mut args = Args {
-        tun: "tailscale0".into(),
-        socks: SocketAddr::from(([127, 0, 0, 1], 1055)),
-        mtu: DEFAULT_MTU,
-        addr: DEFAULT_TUN_ADDR,
-        route: DEFAULT_ROUTE.into(),
-        metric: DEFAULT_METRIC,
+/// Entry point for `nextd _tun-bridge`: configuration is read through the same
+/// `config::load()` used by the daemon (module.conf fallback, validation and
+/// environment overrides are shared).
+pub fn main_entry() -> i32 {
+    let cfg = match crate::config::load() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("tsnext-tun: config error: {e}");
+            return 2;
+        }
     };
-    let mut it = std::env::args().skip(1);
-    while let Some(flag) = it.next() {
-        let mut val = || it.next().ok_or_else(|| format!("missing value for {flag}"));
-        match flag.as_str() {
-            "--tun" => args.tun = val()?,
-            "--socks" => args.socks = val()?.parse().map_err(|_| "invalid --socks".to_string())?,
-            "--mtu" => args.mtu = val()?.parse().map_err(|_| "invalid --mtu".to_string())?,
-            "--addr" => args.addr = val()?.parse().map_err(|_| "invalid --addr".to_string())?,
-            "--route" => args.route = val()?,
-            "--metric" => args.metric = val()?.parse().map_err(|_| "invalid --metric".to_string())?,
-            "--version" => {
-                println!("tsnext-tun {}", env!("CARGO_PKG_VERSION"));
-                std::process::exit(0);
-            }
-            other => return Err(format!("unknown argument {other}")),
+    let socks: SocketAddr = match cfg.socks_listen.parse() {
+        Ok(a) => a,
+        Err(_) => {
+            eprintln!("tsnext-tun: invalid SOCKS_LISTEN");
+            return 2;
+        }
+    };
+    let args = Args {
+        tun: cfg.tun_name.clone(),
+        socks,
+        mtu: MTU,
+        addr: TUN_ADDR,
+        route: ROUTE_CIDR.to_string(),
+        metric: ROUTE_METRIC,
+    };
+    match run(args) {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("tsnext-tun: fatal: {e}");
+            1
         }
     }
-    if args.tun.is_empty() || args.tun.len() > 15 {
-        return Err("invalid --tun".into());
-    }
-    if args.mtu < 576 || args.mtu > 9000 {
-        return Err("invalid --mtu".into());
-    }
-    if !args.route.contains('/') {
-        return Err("invalid --route".into());
-    }
-    Ok(args)
 }
 
 // ---------------------------------------------------------------------------
@@ -164,16 +206,17 @@ struct Flow {
     last_active_ms: u64,
 }
 
-fn spawn_tcp_dial(proxy: SocketAddr, dst: SocketAddrV4) -> Receiver<Result<TcpStream, String>> {
+fn spawn_tcp_dial(proxy: SocketAddr, dst: SocketAddrV4, waker: Arc<Waker>) -> Receiver<Result<TcpStream, String>> {
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
         let result = socks::connect_v4(proxy, dst, Duration::from_secs(6));
         let _ = tx.send(result);
+        waker.wake();
     });
     rx
 }
 
-fn spawn_tcp_pumps(stream: TcpStream, stop: Arc<AtomicBool>) -> Result<(Receiver<Inbound>, SyncSender<Vec<u8>>), String> {
+fn spawn_tcp_pumps(stream: TcpStream, stop: Arc<AtomicBool>, waker: Arc<Waker>) -> Result<(Receiver<Inbound>, SyncSender<Vec<u8>>), String> {
     let mut reader = stream.try_clone().map_err(|e| format!("clone stream: {e}"))?;
     let mut writer = stream;
     reader.set_read_timeout(Some(Duration::from_millis(500))).ok();
@@ -182,6 +225,7 @@ fn spawn_tcp_pumps(stream: TcpStream, stop: Arc<AtomicBool>) -> Result<(Receiver
 
     let stop_r = stop.clone();
     let tx_r = in_tx.clone();
+    let wake_r = waker.clone();
     thread::spawn(move || {
         let mut buf = vec![0u8; 16384];
         loop {
@@ -190,7 +234,9 @@ fn spawn_tcp_pumps(stream: TcpStream, stop: Arc<AtomicBool>) -> Result<(Receiver
             }
             match reader.read(&mut buf) {
                 Ok(0) => {
-                    let _ = tx_r.send(Inbound::Eof);
+                    if tx_r.send(Inbound::Eof).is_ok() {
+                        wake_r.wake();
+                    }
                     break;
                 }
                 Ok(n) => {
@@ -198,10 +244,13 @@ fn spawn_tcp_pumps(stream: TcpStream, stop: Arc<AtomicBool>) -> Result<(Receiver
                     if tx_r.send(Inbound::Data(chunk)).is_err() {
                         break;
                     }
+                    wake_r.wake();
                 }
                 Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted) => continue,
                 Err(e) => {
-                    let _ = tx_r.send(Inbound::Error(e.to_string()));
+                    if tx_r.send(Inbound::Error(e.to_string())).is_ok() {
+                        wake_r.wake();
+                    }
                     break;
                 }
             }
@@ -216,7 +265,9 @@ fn spawn_tcp_pumps(stream: TcpStream, stop: Arc<AtomicBool>) -> Result<(Receiver
                 break;
             }
             if writer.write_all(&chunk).is_err() {
-                let _ = tx_w.send(Inbound::Error("write failed".into()));
+                if tx_w.send(Inbound::Error("write failed".into())).is_ok() {
+                    waker.wake();
+                }
                 break;
             }
         }
@@ -273,7 +324,7 @@ fn udp_reader_loop(sock: Arc<UdpSocket>, relay: SocketAddr, app: SocketAddrV4, t
     unsafe { libc::close(tun_fd) };
 }
 
-fn spawn_udp_dial(proxy: SocketAddr) -> Receiver<Result<(socks::UdpAssociation, UdpSocket), String>> {
+fn spawn_udp_dial(proxy: SocketAddr, waker: Arc<Waker>) -> Receiver<Result<(socks::UdpAssociation, UdpSocket), String>> {
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
         let result = (|| {
@@ -282,6 +333,7 @@ fn spawn_udp_dial(proxy: SocketAddr) -> Receiver<Result<(socks::UdpAssociation, 
             Ok((assoc, sock))
         })();
         let _ = tx.send(result);
+        waker.wake();
     });
     rx
 }
@@ -290,10 +342,52 @@ fn spawn_udp_dial(proxy: SocketAddr) -> Receiver<Result<(socks::UdpAssociation, 
 // Main loop
 // ---------------------------------------------------------------------------
 
+/// Next relative wakeup deadline in milliseconds (-1 = block until an event).
+fn compute_timeout(
+    now_ms: u64,
+    now: SmolInstant,
+    iface: &mut Interface,
+    sockets: &SocketSet<'static>,
+    flows: &[Flow],
+    udp_flows: &[UdpFlow],
+) -> i32 {
+    let mut best: Option<u64> = None;
+    let mut consider = |deadline_ms: u64| {
+        let d = deadline_ms.saturating_sub(now_ms);
+        best = Some(best.map_or(d, |b| b.min(d)));
+    };
+    if let Some(delay) = iface.poll_delay(now, sockets) {
+        consider(now_ms.saturating_add(delay.total_millis()));
+    }
+    for f in flows {
+        if f.dial_rx.is_some() && !f.dead {
+            consider(f.created_ms.saturating_add(DIAL_TIMEOUT_MS));
+        }
+    }
+    for f in udp_flows {
+        if f.failed {
+            consider(now_ms);
+        } else if f.relay.is_none() {
+            consider(f.last_active_ms.saturating_add(10_000));
+        } else {
+            consider(f.last_active_ms.saturating_add(UDP_IDLE_MS));
+        }
+    }
+    match best {
+        Some(d) => d.min(i32::MAX as u64) as i32,
+        None => -1,
+    }
+}
+
 fn run(args: Args) -> Result<(), String> {
     unsafe {
-        libc::signal(libc::SIGTERM, on_signal as usize);
-        libc::signal(libc::SIGINT, on_signal as usize);
+        let mut sa: libc::sigaction = std::mem::zeroed();
+        sa.sa_sigaction = on_signal as *const () as usize;
+        libc::sigemptyset(&mut sa.sa_mask);
+        // No SA_RESTART: poll() returns EINTR so a signal exits the loop promptly.
+        sa.sa_flags = 0;
+        libc::sigaction(libc::SIGTERM, &sa, std::ptr::null_mut());
+        libc::sigaction(libc::SIGINT, &sa, std::ptr::null_mut());
     }
 
     let tun = tun::Tun::create(&args.tun, args.mtu)?;
@@ -331,6 +425,9 @@ fn run(args: Args) -> Result<(), String> {
     let mut udp_flows: Vec<UdpFlow> = Vec::new();
     let mut udp_failed_at: Option<u64> = None;
     let mut read_buf = vec![0u8; 2048];
+    let mut tcp_tmp = vec![0u8; 16384];
+    let mut incoming: Vec<Inbound> = Vec::with_capacity(16);
+    let waker = Waker::new()?;
 
     loop {
         if STOP.load(Ordering::Relaxed) {
@@ -339,14 +436,14 @@ fn run(args: Args) -> Result<(), String> {
         let now_ms = started.elapsed().as_millis() as u64;
         let now = SmolInstant::from_millis(now_ms as i64);
 
-        // 1. Wait for TUN readability (bounded so channels and timers run).
-        let mut timeout_ms: i32 = if flows.is_empty() && udp_flows.is_empty() && dev.rx.is_empty() { 200 } else { 5 };
-        if let Some(delay) = iface.poll_delay(now, &sockets) {
-            let d = delay.total_millis().min(200) as i32;
-            timeout_ms = timeout_ms.min(d);
-        }
-        let mut pfd = libc::pollfd { fd: tun.fd(), events: libc::POLLIN, revents: 0 };
-        let rc = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
+        // 1. Sleep until TUN readability, a channel wakeup (eventfd) or the
+        //    next protocol/dial/idle deadline. No periodic idle polling.
+        let timeout_ms = compute_timeout(now_ms, now, &mut iface, &sockets, &flows, &udp_flows);
+        let mut pfds = [
+            libc::pollfd { fd: tun.fd(), events: libc::POLLIN, revents: 0 },
+            libc::pollfd { fd: waker.fd(), events: libc::POLLIN, revents: 0 },
+        ];
+        let rc = unsafe { libc::poll(pfds.as_mut_ptr(), 2, timeout_ms) };
         if rc < 0 {
             let err = io::Error::last_os_error();
             if err.kind() != io::ErrorKind::Interrupted {
@@ -354,6 +451,14 @@ fn run(args: Args) -> Result<(), String> {
                 break;
             }
         }
+        if pfds[1].revents & libc::POLLIN != 0 {
+            waker.drain();
+        }
+        // Refresh time after the (possibly long) sleep; using the pre-poll
+        // timestamp here would backdate new flows/UDP state and trigger false
+        // dial timeouts on the first packet after an idle period.
+        let now_ms = started.elapsed().as_millis() as u64;
+        let now = SmolInstant::from_millis(now_ms as i64);
 
         // 2. Read packets from TUN: create TCP flows on SYN, feed TCP to smoltcp,
         //    forward UDP through the SOCKS5 association.
@@ -381,7 +486,7 @@ fn run(args: Args) -> Result<(), String> {
                                     sock.set_timeout(Some(SmolDuration::from_secs(600)));
                                     if sock.listen(t.dst).is_ok() {
                                         let handle = sockets.add(sock);
-                                        let dial_rx = spawn_tcp_dial(args.socks, t.dst);
+                                        let dial_rx = spawn_tcp_dial(args.socks, t.dst, waker.clone());
                                         flows.push(Flow {
                                             handle,
                                             slot,
@@ -419,7 +524,7 @@ fn run(args: Args) -> Result<(), String> {
                         log(&format!("udp flow {} -> {}:{}", src, dst.ip(), dst.port()));
                         udp_flows.push(UdpFlow {
                             app: src,
-                            dial_rx: Some(spawn_udp_dial(args.socks)),
+                            dial_rx: Some(spawn_udp_dial(args.socks, waker.clone())),
                             relay: None,
                             ctrl: None,
                             sock: None,
@@ -450,7 +555,7 @@ fn run(args: Args) -> Result<(), String> {
             match dial_msg {
                 Some(Ok(Ok(stream))) => {
                     flows[i].dial_rx = None;
-                    match spawn_tcp_pumps(stream, flows[i].stop.clone()) {
+                    match spawn_tcp_pumps(stream, flows[i].stop.clone(), waker.clone()) {
                         Ok((in_rx, out_tx)) => {
                             flows[i].in_rx = Some(in_rx);
                             flows[i].out_tx = Some(out_tx);
@@ -474,7 +579,7 @@ fn run(args: Args) -> Result<(), String> {
                 _ => {}
             }
 
-            let mut incoming: Vec<Inbound> = Vec::new();
+            incoming.clear();
             if flows[i].in_pending.len() < TCP_PENDING_MAX {
                 if let Some(rx) = &flows[i].in_rx {
                     loop {
@@ -494,7 +599,7 @@ fn run(args: Args) -> Result<(), String> {
                     }
                 }
             }
-            for m in incoming {
+            for m in incoming.drain(..) {
                 match m {
                     Inbound::Data(d) => {
                         if flows[i].in_pending.len() < TCP_PENDING_MAX {
@@ -523,12 +628,15 @@ fn run(args: Args) -> Result<(), String> {
                 continue;
             }
             if flows[i].dial_rx.is_some() && now_ms.saturating_sub(flows[i].created_ms) > DIAL_TIMEOUT_MS {
-                log(&format!("tcp flow {} timed out before authentication", flows[i].local));
+                log(&format!(
+                    "tcp flow {} timed out before authentication (age {}ms)",
+                    flows[i].local,
+                    now_ms.saturating_sub(flows[i].created_ms)
+                ));
                 sockets.get_mut::<tcp::Socket>(flows[i].handle).abort();
                 remove.push(i);
                 continue;
             }
-            let mut tmp = vec![0u8; 16384];
             let sock = sockets.get_mut::<tcp::Socket>(flows[i].handle);
             let state = sock.state();
             if state == TcpState::Closed {
@@ -570,11 +678,11 @@ fn run(args: Args) -> Result<(), String> {
                 if flows[i].out_retry.is_some() || flows[i].out_tx.is_none() || !sock.may_recv() {
                     break;
                 }
-                match sock.recv_slice(&mut tmp) {
+                match sock.recv_slice(&mut tcp_tmp) {
                     Ok(0) => break,
                     Ok(n) => {
                         flows[i].last_active_ms = now_ms;
-                        let chunk = tmp[..n].to_vec();
+                        let chunk = tcp_tmp[..n].to_vec();
                         let sent = {
                             let tx = flows[i].out_tx.as_ref().unwrap();
                             tx.try_send(chunk)
@@ -683,18 +791,4 @@ fn run(args: Args) -> Result<(), String> {
     tun::del_route(&route_handle);
     log("stopped");
     Ok(())
-}
-
-fn main() {
-    let args = match parse_args() {
-        Ok(a) => a,
-        Err(e) => {
-            eprintln!("tsnext-tun: {e}");
-            std::process::exit(2);
-        }
-    };
-    if let Err(e) = run(args) {
-        eprintln!("tsnext-tun: fatal: {e}");
-        std::process::exit(1);
-    }
 }

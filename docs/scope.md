@@ -9,7 +9,7 @@
 | 架构 | arm64-v8a（AArch64）Android，bionic；`bin/nextd`、内置引擎、登录助手 APK 均仅 arm64 |
 | 系统 | Android 16（API 36），KernelSU / SukiSU root；参考设备 Lenovo Y700 TB322FC（实测机型） |
 | 根管理器 | KernelSU 系（`/data/adb/ksu/bin/busybox`、`/data/adb/modules`、`webroot/`）；Magisk / APatch 未验证 |
-| 网络模式 | `MODE=native` 完整支持（root TUN `tailscale0` + 兼容引擎 `TS_FORCE_LINUX_BIND_TO_DEVICE=true` + `KST_LOCAL_LAN_TUN/KST_LAN_MODE`）；`MODE=userspace` 起 `tailscaled --tun=userspace-networking --socks5-server` + 自研 Rust `tsnext-tun`：自建 TUN `tailscale0`（MTU 1280，地址 100.100.100.1/32），把 `100.64.0.0/10` 写入 table 52（rule 5270，metric 5）并经本地 SOCKS5 转发 TCP（smoltcp 0.12）/ UDP（UDP ASSOCIATE） |
+| 网络模式 | `MODE=native` 完整支持（root TUN `tailscale0` + 兼容引擎 `TS_FORCE_LINUX_BIND_TO_DEVICE=true` + `KST_LOCAL_LAN_TUN/KST_LAN_MODE`）；`MODE=userspace` 起 `tailscaled --tun=userspace-networking --socks5-server` + 自研 Rust `nextd _tun-bridge` 子进程：自建 TUN `tailscale0`（MTU 1280，地址 100.100.100.1/32），把 `100.64.0.0/10` 写入 table 52（rule 5270，metric 5）并经本地 SOCKS5 转发 TCP（smoltcp 0.12）/ UDP（UDP ASSOCIATE） |
 | 引擎 | 内置 1.106.5-kst2（带 Android dnsproxyd/接口发现/局域网重叠网段补丁）；手动更新官方引擎（≥ 内置版本）可用，官方引擎不保证 Android 补丁；失败自动回滚 |
 | 状态目录 | `/data/adb/tailscaled-next`；首次启动仅在自身无 `tailscaled.state` 且 `/data/adb/kernelsu-tailscaled/tailscaled.state` 存在时复制一次（不移动、不删除旧数据） |
 | 与旧模块共存 | 不允许两个使用同一节点身份的 tailscaled 并发：安装脚本会停止并 `disable` 旧的 `kernelsu-tailscaled`；回滚脚本会恢复它 |
@@ -40,14 +40,16 @@
 - 登录助手默认隐藏（无 MAIN/LAUNCHER）；从 WebUI「打开登录助手」由 `nextd` 用 `am start --user current -n pkg/.LoginActivity -a com.analyticalcn.tailscalednext.OPEN` 拉起。若 ROM 拦截后台 Activity 启动，守护会执行 `pm enable pkg/.LaunchAlias` 临时显示桌面图标（打开后 LoginActivity 自禁用别名恢复隐藏）；仍不可用时属适用范围外并给出手动提示。
 - 已为登录助手配置 POST_NOTIFICATIONS + AppOps（START_FOREGROUND / RUN_IN_BACKGROUND / RUN_ANY_IN_BACKGROUND / SYSTEM_ALERT_WINDOW / WAKE_LOCK）+ deviceidle 白名单；静默认证期间持时限 120 s 的 PARTIAL_WAKE_LOCK。ZUI 对 root 冷启动组件的拦截不受这些豁免影响（实测）；仍需用户至少打开一次助手以启动常驻前台服务。
 - 许可：项目代码及本仓库分发的登录助手/WebUI 为 AGPL-3.0-only；Tailscale 引擎（含修改版）为 BSD-3-Clause，hev-socks5-tunnel 为 MIT（上游 NOTICE 误写为 BSD-3-Clause，已按 hev 仓库 LICENSE 更正）；详见 NOTICE / Tailscale-LICENSE.txt。
-- 原生数据面/TUN 未重写：复用 Tailscale 引擎；`MODE=userspace` 的 TUN→SOCKS5 转发桥为自研 Rust（`bin/tsnext-tun`，smoltcp 0.12 0BSD）。
+- 原生数据面/TUN 未重写：复用 Tailscale 引擎；`MODE=userspace` 的 TUN→SOCKS5 转发桥为自研 Rust（`nextd _tun-bridge` 子进程模式，smoltcp 0.12 0BSD）。
 
 
-## 5. 用户空间转发桥（Rust `tsnext-tun`，2026-12-19 增补）
+## 5. 用户空间转发桥（Rust `nextd _tun-bridge`，2026-12-19 增补）
 
 - 适用范围：`MODE=userspace`、Android arm64、root、`/dev/net/tun` 可用；IPv4 only（不处理 IPv6、ICMP、分片包）。仅接管 `100.64.0.0/10`（Tailscale 地址段与 MagicDNS），不接管默认路由/全网流量。
 - 路由：写入 table 52（`100.64.0.0/10 dev <TUN_NAME> metric 5`），如无 `5270: from all lookup 52` 规则则添加；退出（SIGTERM/SIGINT）删除自己添加的路由与规则。若同前缀路由或目标 TUN 名已被占用则拒绝启动（不覆盖既有路由）。Android 的 per-network fwmark 规则（priority 10000+）会绕过 main 表，因此不能只写 main 表（实测 root `ip route get` 仍走 wlan1）。
 - 数据通道：TCP 由 smoltcp 终止并逐一拨号本地 SOCKS5（`CONNECT`），每流 32 KB 收发缓冲，最多 32 并发流；UDP 按应用源端点建立 SOCKS5 `UDP ASSOCIATE`，回包按 SOCKS5 UDP 头还原 IPv4/UDP 包写回 TUN（单包 ≤ MTU 1280）；UDP 关联失败后 30 s 内不再重试。若 tailscaled 的 SOCKS5 服务不支持 `UDP ASSOCIATE`，仅 UDP 受影响，TCP 正常。
-- 生命周期：由 `nextd` 作为子进程拉起（`bin/tsnext-tun`），就绪条件 = 子进程存活且 TUN 网卡存在；崩溃由看门狗按 1→60 s 退避重启；`status.userspaceTun` 显示 `running/pid/tun/route/routeMetric`，桥未运行时状态判定为 `degraded`（“转发桥未就绪”）并在诊断项报 `userspace-bridge-down`。模式切换（`MODE` 改动）由 tick 或 `restart` 重载配置后重启运行时。
+- 生命周期：由 `nextd` 以 `current_exe() _tun-bridge` 作为子进程拉起（同一二进制；配置经共享 `config::load()` 读取），就绪条件 = 子进程存活且 TUN 网卡存在；崩溃由看门狗按 1→60 s 退避重启；`status.userspaceTun` 显示 `running/pid/tun/route/routeMetric`，桥未运行时状态判定为 `degraded`（“转发桥未就绪”）并在诊断项报 `userspace-bridge-down`。模式切换（`MODE` 改动）由 tick 或 `restart` 重载配置后重启运行时。
 - 清理：正常停止会删路由并关闭 TUN（接口与地址随 fd 关闭消失）；进程被 SIGKILL 时内核关闭 fd 也会销毁接口及 dev 路由，守护随后重启桥。
-- 未验证：真实 tailscaled 的 SOCKS5 `UDP ASSOCIATE` 支持情况（当前真机只验证了 TCP 经真实 tailscaled userspace 模式访问尾网、UDP 经测试 SOCKS5 服务端回显）。
+- 已真机验证（2026-12-19）：真实 tailscaled userspace 模式下 TCP（curl 访问尾网主机，44–124 ms）与 UDP（`UDP ASSOCIATE` 回显 `ECHO:` 成功）均可用；停/启清理、`kill -9` 子进程 1 s 内自愈、切回 native 无残留。
+- 未验证：经由 `100.100.100.100:53` 的 MagicDNS 查询（系统 DNS 不经该 TUN；需应用显式向该地址发 UDP DNS）、长时间大流量吞吐、IPv6/ICMP/分片。
+- 空闲行为：主循环阻塞在 `poll(TUN, eventfd)`，泵线程/拨号线程通过 eventfd 唤醒；无活跃流/定时器时不轮询（实测 30 s 空闲 0 ticks / 0 次自愿上下文切换）。

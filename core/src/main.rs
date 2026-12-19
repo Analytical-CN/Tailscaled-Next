@@ -5,6 +5,7 @@ mod health;
 mod localapi;
 mod paths;
 mod status;
+mod tunbridge;
 mod util;
 
 use std::process::ExitCode;
@@ -12,6 +13,12 @@ use std::process::ExitCode;
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let cmd = args.first().map(String::as_str).unwrap_or("help");
+    // Internal child mode: the userspace tunnel bridge re-executes this same
+    // binary so the daemon can supervise/crash-isolate it without a second
+    // target or deployment artifact.
+    if cmd == "_tun-bridge" {
+        return ExitCode::from(tunbridge::main_entry() as u8);
+    }
     match cmd {
         "daemon" => {
             let boot = args.iter().any(|a| a == "--boot");

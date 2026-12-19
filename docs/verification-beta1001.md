@@ -131,3 +131,51 @@
 **部署后校验**：模块 25 文件（24 payload），`sha256sum -c manifest.sha256` 24/24 OK；`bin/` 仅 `nextd, tailscale, tailscaled, tsnext-tun`，已无 hev 文件/YAML；`NOTICE` 已更新（smoltcp 0BSD、Rust crates 说明）；当前 `verdict=ok / Running / 100.115.103.14`，`userspaceTun.enabled=false`。
 
 **明确未验证**：tailscaled 真实 SOCKS5 的 `UDP ASSOCIATE` 支持情况（真机只验证 TCP 经真实 tailscaled 的 userspace 模式；UDP 仅对测试 SOCKS5 服务端验证）；DNS（100.100.100.100:53）经 SOCKS5 UDP 的真实行为；长时间大流量吞吐/并发（32 流上限）。本轮 USB 设备 `HA2A00BA` 不在线，改用 Y700 的局域网 adb `10.79.196.81:5354` 与尾网 adb `100.115.103.14:5354`。
+
+
+## 11. 真机验证 + 工程优化（L2：单二进制集成 / 事件驱动数据面，19:18–19:42）
+
+### 11.1 目标与档位
+
+- 档位：**L2**（改动常驻守护/子进程模型、跨模块共享契约，并给出稳态收益数字）。
+- 主指标：用户空间转发桥空闲稳态（30 s 窗口 CPU ticks、自愿上下文切换）与单二进制集成度（模块 `bin/` 文件数、Rust 产物字节数）；约束：`status` 延迟不退化（基线 ~10 ms）、真实 tailscaled 下 TCP/UDP 功能 100% 成功、原生模式零影响、可整包回滚（`git revert`）。
+- 目标条件：Y700 TB322FC / Android 16 / arm64 / SukiSU；`MODE=userspace`；`tailscaled --tun=userspace-networking --socks5-server` 就绪且尾网可达对端（100.123.176.30:18082 HTTP、18083 UDP echo）；通过局域网 adb `10.79.196.81:5354` 操作（本轮 USB `HA2A00BA` 不在线）。
+- 适用范围：`docs/scope.md` §1 与 §5（目标条件 ⊆ 适用范围：是）。
+
+### 11.2 真机功能验证（真实 tailscaled，非测试 SOCKS 服务）
+
+| 项 | 结果 |
+|---|---|
+| 模式切换（native→userspace→native） | `nextd restart` 264–331 ms 返回；userspace 下 `tailscaled --tun=userspace-networking --socks5-server` + `nextd _tun-bridge` 子进程，`verdict=ok / backendState=Running`；切回 native 后仅 `tailscale0`（`100.115.103.14/32`），无桥进程、无 `100.64.0.0/10 ... metric 5` 残留 |
+| TCP（经真实 tailscaled SOCKS5） | `curl http://100.123.176.30:18082/` 成功：小文件 0.024–0.124 s（多次）；512 KB 下载 5 次 0.129–0.403 s（中位 0.144 s；尾网路径波动大，仅作不退化参照） |
+| UDP（真实 tailscaled `UDP ASSOCIATE`） | 设备端 `udp_probe2 100.123.176.30 18083 <tag>` 收到 `reply:ECHO:<tag>`：`ping123`、`opt`、`postfix` 均成功（此前“真实 tailscaled UDP 未验证”项已补齐） |
+| 空闲后首连接（修复后） | 空闲 25 s → 5 次 curl 全成功（0.024–0.221 s）；再空闲 35 s → 5 次全成功（0.022–0.172 s）；总计 10/10 |
+| 自愈 | `kill -9` 桥子进程后 4 s 内守护拉起新 PID，table 52 路由仍在，curl 成功（0.174 s） |
+| 优雅停止/启动 | `nextd stop`：桥日志 `stopped`、从 table 52 删除 `100.64.0.0/10`、TUN/地址随 fd 关闭销毁；`nextd start`：重新 ready 并恢复 Running（日志显示 `spawned tailscaled ... userspace` 与新桥 ready） |
+| 原生模式回归 | 部署最终构建后：`verdict=ok / mode=native / backendState=Running / ipv4=100.115.103.14`；`status` 15 次均 10 ms；`bin/` 仅 `nextd, tailscale, tailscaled` |
+| 说明：启动窗口 | `nextd start` 后最初十余秒（tailscaled 已 Running 但尚未到对端路径）SOCKS5 返回 `rep=1`，桥记录 `tcp dial ... failed` 并按契约复位该连接；尾网路径就绪后全部成功 |
+
+### 11.3 证据链（L2）
+
+```
+改动：① `tsnext-tun` 独立二进制并入 nextd（`nextd _tun-bridge` 子进程，共享 config/常量）② 主循环 5 ms 固定轮询 → poll(TUN, eventfd) 事件驱动 + 缓冲复用 ③ 修复 poll 后沿用旧时间戳导致的空闲首连误杀
+位置：core/src/tunbridge/mod.rs、core/src/main.rs、core/src/daemon.rs、core/src/status.rs、core/src/tunbridge/tun.rs、scripts/build.sh
+目标：userspace 空闲稳态 CPU/唤醒 → 近 0；单二进制集成；真实 tailscaled 功能成功率 100%；native 与 status 不退化
+基线（拆分二进制，19:20–19:23，userspace 真实 tailscaled）：空闲 30 s → tsnext-tun 14 ticks、自愿上下文切换 +5822（≈194/s）、RSS 5236 KB；status(native) 10–30 ms（10 ms 分辨率）
+集成后/未优化（19:25–19:26，单二进制 723,800 B）：空闲 30 s → `nextd _tun-bridge` 14 ticks、+5835（≈195/s）、RSS 4356 KB；TCP/UDP 真机通过
+改后（19:30–19:39）：空闲 30 s → child 0 ticks、0 次自愿上下文切换、RSS 4544 KB；60 s 采样亦 0 ticks（修复前中间态 60 s：0 ticks、+2 次）；RSS 4240 KB
+变化：空闲 CPU ticks −100%（14→0/30 s，60 s 亦 0）；唤醒 ≈194/s → 0（30 s 0 次）；RSS 4.2–5.2 MB 量级无回退；集成：模块 bin 4→3 文件、Rust 产物 1,048,928 → 726,112 B（−31.8%）
+证据：真机 /proc/<pid>/stat utime+stime 与 /proc/<pid>/status voluntary_ctxt_switches 30/60 s 采样；ps 进程与 cmdline；table 52 / rule 5270 路由命令输出；桥日志 `ready/stopped/timed out`；curl/udp 回包文本
+副作用：空闲后无周期性唤醒，超时检查依赖 eventfd/定时器计算（dial 10 s、UDP 10 s 建连/120 s 空闲、smoltcp poll_delay）；UDP 回复线程仍每 500 ms 轮询其 UDP socket 读超时（未改动）；未测长时间大流量吞吐
+回滚：`git revert <本轮 commit>`（回到独立 `nextd` + `tsnext-tun` 的 000b10e 版本）；或仅将 `MODE` 改回 `native` 不使用桥
+稳定性判定：通过
+目标条件：Y700/Android16/arm64/SukiSU + MODE=userspace + tailscaled SOCKS5 就绪且尾网可达对端（见 11.1）
+适用范围：docs/scope.md §1/§5（目标条件 ⊆ 适用范围：是）
+实际执行：通过 20 / 共 20（修复后：空闲 25 s 后 5/5 TCP；空闲 35 s 后 5/5 TCP；UDP 1/1；kill -9 自愈 1/1；stop/start 1/1；native 切换与状态检查 1/1；原生 curl 1/1；512 KB 下载 5/5；修复前 2 次空闲首连失败归 F1 见下）
+失败明细：F1 —— 事件驱动首版在空闲后首个新建 TCP 流被误判拨号超时并复位（根因：poll 返回后仍用睡前时间戳回填 created_ms；修复：poll 返回后刷新时间戳；回归：25 s/35 s 空闲各 5 次 + 连续 7 轮空闲均成功）
+结论：集成与空闲稳态优化达标，功能与稳定性经复测通过；未验证项（MagicDNS 100.100.100.100:53、长时吞吐）见 scope §5。
+```
+
+**复用边界**：`config::load()` 与路由/表/规则常量（`ROUTE_CIDR/ROUTE_TABLE/RULE_PREF/ROUTE_METRIC`）收敛为单一事实来源（同一知识、同一变化原因：模块配置与 `100.64/10` 接管契约），桥与守护共享；运行态仍是两个进程（生命周期与故障域不同，保留子进程边界，由 eventfd/管道通信，不做进程内合并）。
+
+**设备清理**：测试后已删除 `/data/adb/tailscaled-next/config/module.conf`（恢复默认 native）、清理 `/data/local/tmp/tsnext-test` 与 adb reverse；最终部署状态 `mode=native / verdict=ok / Running / 100.115.103.14`。

@@ -361,8 +361,6 @@ pub fn configure_interface(name: &str, addr: Ipv4Addr, mtu: usize) -> Result<(),
 /// run before the main table, so a main-table route is bypassed by app
 /// traffic. Tailscale itself uses table 52 with rule priority 5270; the bridge
 /// reuses the same table/rule pair while it is active in userspace mode.
-const ROUTE_TABLE: &str = "52";
-const RULE_PREF: &str = "5270";
 
 pub struct RouteHandle {
     cidr: String,
@@ -375,7 +373,7 @@ fn rule_present() -> bool {
     match run_ip(&["rule", "show"]) {
         Ok(out) => out
             .lines()
-            .any(|l| l.trim_start().starts_with(&format!("{RULE_PREF}:")) && l.contains(&format!("lookup {ROUTE_TABLE}"))),
+            .any(|l| l.trim_start().starts_with(&format!("{}:", super::RULE_PREF)) && l.contains(&format!("lookup {}", super::ROUTE_TABLE))),
         Err(_) => false,
     }
 }
@@ -383,17 +381,17 @@ fn rule_present() -> bool {
 pub fn add_route(name: &str, cidr: &str, metric: u16) -> Result<RouteHandle, String> {
     let mut added_rule = false;
     if !rule_present() {
-        run_ip(&["rule", "add", "pref", RULE_PREF, "lookup", ROUTE_TABLE])?;
+        run_ip(&["rule", "add", "pref", super::RULE_PREF, "lookup", super::ROUTE_TABLE])?;
         added_rule = true;
     }
     let metric_s = metric.to_string();
     // Never `replace`: an existing route for the prefix belongs to someone
     // else and must not be hijacked. Main-table route is also kept as a
     // fallback for environments without Android's per-network rules.
-    let res = run_ip(&["route", "add", cidr, "dev", name, "table", ROUTE_TABLE, "metric", &metric_s]);
+    let res = run_ip(&["route", "add", cidr, "dev", name, "table", super::ROUTE_TABLE, "metric", &metric_s]);
     if let Err(e) = res {
         if added_rule {
-            let _ = run_ip(&["rule", "del", "pref", RULE_PREF]);
+            let _ = run_ip(&["rule", "del", "pref", super::RULE_PREF]);
         }
         return Err(e);
     }
@@ -402,9 +400,9 @@ pub fn add_route(name: &str, cidr: &str, metric: u16) -> Result<RouteHandle, Str
 
 pub fn del_route(handle: &RouteHandle) {
     let metric_s = handle.metric.to_string();
-    let _ = run_ip(&["route", "del", &handle.cidr, "dev", &handle.dev, "table", ROUTE_TABLE, "metric", &metric_s]);
+    let _ = run_ip(&["route", "del", &handle.cidr, "dev", &handle.dev, "table", super::ROUTE_TABLE, "metric", &metric_s]);
     if handle.added_rule {
-        let _ = run_ip(&["rule", "del", "pref", RULE_PREF]);
+        let _ = run_ip(&["rule", "del", "pref", super::RULE_PREF]);
     }
 }
 

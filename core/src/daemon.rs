@@ -477,18 +477,6 @@ impl Daemon {
         self.web_pid = 0;
     }
 
-    fn bridge_bin() -> std::path::PathBuf {
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(dir) = exe.parent() {
-                let candidate = dir.join("tsnext-tun");
-                if candidate.exists() {
-                    return candidate;
-                }
-            }
-        }
-        paths::mod_dir().join("bin/tsnext-tun")
-    }
-
     /// Start the Rust userspace tunnel bridge (TUN + SOCKS5 forwarder). The
     /// bridge installs its own route for 100.64.0.0/10 and removes it on exit.
     fn spawn_tun_bridge(&mut self) -> Result<(), String> {
@@ -504,23 +492,15 @@ impl Daemon {
         if self.tun_bridge.is_some() {
             return Ok(());
         }
-        let bin = Self::bridge_bin();
-        if !bin.exists() {
-            return Err("用户空间转发程序不存在".into());
-        }
         // A pre-existing interface with this name is not ours (native mode
         // tailscaled or a leftover); TUNSETIFF would fail or we would mistake
         // it for a successful start.
         if health::iface_exists(&self.cfg.tun_name) {
             return Err(format!("网卡 {} 已存在，可能被原生模式或其他进程占用", self.cfg.tun_name));
         }
-        let args = vec![
-            "--tun".to_string(),
-            self.cfg.tun_name.clone(),
-            "--socks".to_string(),
-            self.cfg.socks_listen.clone(),
-        ];
-        let mut child = escaped_command(&bin, &args, &[]).spawn().map_err(|e| format!("启动用户空间转发失败：{e}"))?;
+        let exe = std::env::current_exe().map_err(|e| format!("定位 nextd 可执行文件失败：{e}"))?;
+        let args = vec!["_tun-bridge".to_string()];
+        let mut child = escaped_command(&exe, &args, &[]).spawn().map_err(|e| format!("启动用户空间转发失败：{e}"))?;
         if let Some(out) = child.stdout.take() {
             spawn_reader(out, "tun-bridge.log");
         }
@@ -529,7 +509,7 @@ impl Daemon {
         }
         self.tun_bridge_pid = child.id() as i32;
         self.tun_bridge = Some(child);
-        self.tun_bridge_args = format!("--tun {} --socks {}", self.cfg.tun_name, self.cfg.socks_listen);
+        self.tun_bridge_args = Self::bridge_key(&self.cfg);
         let deadline = Instant::now() + Duration::from_millis(3000);
         loop {
             if let Some(c) = self.tun_bridge.as_mut() {
@@ -554,6 +534,10 @@ impl Daemon {
             }
             thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    fn bridge_key(cfg: &config::Config) -> String {
+        format!("{}|{}", cfg.tun_name, cfg.socks_listen)
     }
 
     fn stop_tun_bridge(&mut self) {
@@ -1400,7 +1384,7 @@ impl Daemon {
         }
         // Userspace tunnel bridge watchdog.
         if self.cfg.mode == "userspace" && self.tailscaled.is_some() {
-            let desired = format!("--tun {} --socks {}", self.cfg.tun_name, self.cfg.socks_listen);
+            let desired = Self::bridge_key(&self.cfg);
             if self.tun_bridge.is_some() && self.tun_bridge_args != desired {
                 self.stop_tun_bridge();
             }

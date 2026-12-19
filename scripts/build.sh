@@ -16,9 +16,7 @@ CC=$(ls "$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-li
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC"
 (cd "$BASE/core" && cargo build --release --target aarch64-linux-android)
 NEXTD="$BASE/core/target/aarch64-linux-android/release/nextd"
-TSUN="$BASE/core/target/aarch64-linux-android/release/tsnext-tun"
 file "$NEXTD" | grep -q "ARM aarch64" || { echo "nextd is not aarch64" >&2; exit 1; }
-file "$TSUN" | grep -q "ARM aarch64" || { echo "tsnext-tun is not aarch64" >&2; exit 1; }
 
 echo "== [2/5] Auth helper APK"
 bash "$BASE/auth-app/build.sh" >/dev/null
@@ -32,7 +30,6 @@ cp "$ROOT/Kernelsu-Tailscaled/META-INF/com/google/android/update-binary" "$ROOT/
 cp "$BASE/module.prop" "$BASE/module.yaml" "$BASE/LICENSE" "$BASE/NOTICE" "$BASE/Tailscale-LICENSE.txt" "$MOD/"
 cp "$BASE/customize.sh" "$BASE/service.sh" "$BASE/action.sh" "$BASE/uninstall.sh" "$BASE/control.sh" "$BASE/skip_mount" "$MOD/"
 cp "$NEXTD" "$MOD/bin/nextd"
-cp "$TSUN" "$MOD/bin/tsnext-tun"
 cp "$BASE/vendor/tailscale-arm64" "$MOD/bin/tailscale"
 cp "$BASE/vendor/tailscaled-arm64" "$MOD/bin/tailscaled"
 cp "$BASE/vendor/VERSION.txt" "$MOD/engine-version"

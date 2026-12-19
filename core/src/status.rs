@@ -452,8 +452,8 @@ pub fn collect() -> Value {
             "enabled": !native,
             "running": tun_bridge_alive,
             "tun": cfg.tun_name,
-            "route": "100.64.0.0/10",
-            "routeMetric": 5,
+            "route": crate::tunbridge::ROUTE_CIDR,
+            "routeMetric": crate::tunbridge::ROUTE_METRIC,
             "pid": tun_bridge_pid,
         },
         "runtime": {

@@ -15,7 +15,7 @@ Third-party components bundled or invoked by this distribution:
    WayneShao/KernelSU-Tailscaled (BSD-3-Clause) and retains its upstream
    copyright notices.
 
-2. The userspace tunnel bridge (bin/tsnext-tun) is part of this project. It
+2. The userspace tunnel bridge (the `nextd _tun-bridge` child mode) is part of this project. It
    links the smoltcp TCP/IP stack (0BSD license, https://github.com/smoltcp-rs/smoltcp)
    and Rust crates from crates.io under MIT/Apache-2.0 (including libc,
    serde_json, sha2 and their transitive dependencies pinned in Cargo.lock).
