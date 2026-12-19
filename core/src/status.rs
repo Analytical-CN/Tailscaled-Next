@@ -1,0 +1,638 @@
+use serde_json::{json, Value};
+use std::fs;
+use std::time::Instant;
+
+use crate::config::Config;
+use crate::paths;
+use crate::util;
+use crate::{config, engine, health, localapi};
+
+pub struct Ctx<'a> {
+    pub enabled: bool,
+    pub wanted: bool,
+    pub supervisor_alive: bool,
+    pub tailscaled_alive: bool,
+    pub backend: Option<&'a str>,
+    pub health: &'a [String],
+    pub auth_state: &'a str,
+    pub auth_enabled: bool,
+    pub helper_installed: bool,
+    pub auth_attempts: u32,
+    pub auth_error: &'a str,
+    pub native: bool,
+    pub tun_exists: bool,
+    pub addrs_ok: bool,
+    pub key_expired: bool,
+}
+
+pub struct Verdict {
+    pub verdict: &'static str,
+    pub lifecycle: &'static str,
+    pub title: &'static str,
+    pub detail: String,
+    pub hint: &'static str,
+}
+
+fn health_is_network(h: &str) -> bool {
+    let l = h.to_ascii_lowercase();
+    ["derp", "network", "dns", "connection", "controller", "internet", "unreachable", "dial", "stun", "udp"]
+        .iter()
+        .any(|k| l.contains(k))
+}
+
+pub fn classify(c: &Ctx) -> Verdict {
+    let v = |verdict, lifecycle, title, detail: String, hint| Verdict { verdict, lifecycle, title, detail, hint };
+    if !c.enabled {
+        return v("disabled", "disabled", "模块已禁用", "在模块管理器中启用 Tailscaled Next 后即可恢复服务".into(), "none");
+    }
+    if !c.wanted {
+        return v("stopped", "stopped", "服务已停止", "Tailscale 当前未运行，随时可以重新启动".into(), "start");
+    }
+    if !c.supervisor_alive && !c.tailscaled_alive {
+        return v("daemon-down", "failed", "后台服务未运行", "守护进程与 Tailscale 均未运行，请点“重启服务”恢复".into(), "restart");
+    }
+    if !c.supervisor_alive {
+        return v(
+            "degraded",
+            "degraded",
+            "守护进程未运行",
+            "Tailscale 仍在运行，但自愈与自动登录已暂停；请点“重启服务”恢复".into(),
+            "restart",
+        );
+    }
+    if !c.tailscaled_alive {
+        return v("daemon-down", "failed", "Tailscale 进程未运行", "后台守护正在自动重新启动 Tailscale 服务".into(), "wait");
+    }
+    let Some(backend) = c.backend else {
+        return v("starting", "starting", "正在启动…", "正在等待 Tailscale 完成初始化".into(), "wait");
+    };
+    match backend {
+        "Running" => {
+            if c.native && !c.tun_exists {
+                return v("degraded", "degraded", "数据通道异常", "Tailscale 已连接，但虚拟网卡尚未就绪，请重启服务".into(), "restart");
+            }
+            if c.native && !c.addrs_ok {
+                return v("degraded", "degraded", "地址未就绪", "Tailscale 已连接，但 Tailscale 地址尚未配置到网卡，请稍候或重启服务".into(), "restart");
+            }
+            if let Some(h) = c.health.first() {
+                if health_is_network(h) {
+                    return v("network-issue", "degraded", "网络连接异常", format!("Tailscale 已运行，但网络检测异常：{h}"), "retry");
+                }
+                return v("degraded", "degraded", "运行中（有提示）", format!("Tailscale 正在运行，但有需要注意的提示：{h}"), "none");
+            }
+            v("ok", "running", "运行正常", "已连接到 Tailnet，后台运行中，未占用 VPN 通道".into(), "none")
+        }
+        "NeedsLogin" => {
+            if c.key_expired {
+                return v(
+                    "login-expired",
+                    "degraded",
+                    "登录已过期",
+                    if c.auth_enabled && c.helper_installed {
+                        "设备密钥已到期，后台将自动使用已保存的账户重新登录".into()
+                    } else {
+                        "设备密钥已到期，请打开登录助手完成一次 Microsoft 登录".into()
+                    },
+                    if c.auth_enabled && c.helper_installed { "wait" } else { "login" },
+                );
+            }
+            if c.auth_state == "attempting" {
+                return v("needs-login", "degraded", "正在自动恢复登录…", "正在使用已保存的 Microsoft 账户静默重新登录，请稍候".into(), "wait");
+            }
+            if c.auth_enabled && c.helper_installed && c.auth_state != "failed" && c.auth_attempts < 3 {
+                return v("needs-login", "degraded", "登录已过期", "检测到登录会话已过期，后台将自动恢复登录".into(), "wait");
+            }
+            let detail = if !c.auth_enabled {
+                "自动恢复登录已关闭，请打开登录助手或浏览器完成 Tailscale 登录".to_string()
+            } else if !c.helper_installed {
+                "未安装登录助手，请重新安装模块以启用自动恢复，或手动打开 Tailscale 登录页".to_string()
+            } else if !c.auth_error.is_empty() {
+                format!("自动登录未成功（{}）。请点“登录”打开登录助手，用已保存的 Microsoft 账户完成一次认证", c.auth_error)
+            } else {
+                "自动登录未成功，请点“登录”打开登录助手完成一次 Microsoft 登录".to_string()
+            };
+            v("needs-login", "degraded", "需要重新登录", detail, "login")
+        }
+        "NeedsMachineAuth" => v(
+            "needs-machine-auth",
+            "degraded",
+            "等待管理员批准",
+            "此设备需要在 Tailscale 管理控制台批准后才能连接".into(),
+            "retry",
+        ),
+        "Starting" | "NoState" | "Stopped" => v("starting", "starting", "正在启动…", "正在等待 Tailscale 完成初始化".into(), "wait"),
+        other => v("unknown", "degraded", "状态未知", format!("收到未识别的 Tailscale 状态：{other}"), "restart"),
+    }
+}
+
+fn read_auth(runtime: &Value) -> Value {
+    if runtime.get("auth").is_some() && runtime["auth"].is_object() {
+        return runtime["auth"].clone();
+    }
+    fs::read_to_string(paths::auth_file())
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_else(|| json!({}))
+}
+
+pub fn collect() -> Value {
+    let started = Instant::now();
+    let now = util::now_secs() as i64;
+    let (cfg, config_error) = match config::load() {
+        Ok(c) => (c, None),
+        Err(e) => (Config::default(), Some(e)),
+    };
+    let enabled = !(paths::mod_dir().join("disable").exists() || paths::mod_dir().join("remove").exists());
+    let runtime: Value = fs::read_to_string(paths::runtime_file())
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or(Value::Null);
+    let wanted = runtime
+        .get("wanted")
+        .and_then(Value::as_bool)
+        .unwrap_or_else(|| util::read_trim(&paths::wanted_file()).as_deref() != Some("0"));
+    let nextd_pid = runtime.get("nextdPid").and_then(Value::as_i64).unwrap_or(0) as i32;
+    let mut supervisor_alive = util::pid_alive(nextd_pid);
+    if !supervisor_alive {
+        if let Some(pid) = util::read_trim(&paths::nextd_pid_file()).and_then(|v| v.parse::<i32>().ok()) {
+            supervisor_alive = util::pid_alive(pid);
+        }
+    }
+    let tailscaled_pid = runtime.get("daemonPid").and_then(Value::as_i64).unwrap_or(0) as i32;
+    let mut tailscaled_alive = util::pid_alive(tailscaled_pid);
+
+    let sock = paths::socket_file();
+    let mut status_value: Option<Value> = None;
+    let mut backend_lookup_error: Option<String> = None;
+    if sock.exists() {
+        match localapi::status(&sock, 700) {
+            Ok(v) => {
+                status_value = Some(v);
+                if tailscaled_pid == 0 {
+                    tailscaled_alive = true;
+                }
+            }
+            Err(e) => {
+                backend_lookup_error = Some(e.clone());
+                if tailscaled_alive {
+                    if let Ok(eng) = engine::select() {
+                        match localapi::status_cli(&eng.tailscale, &sock, 2) {
+                            Ok(v) => status_value = Some(v),
+                            Err(e2) => backend_lookup_error = Some(e2),
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut backend: Option<String> = None;
+    let mut health_list: Vec<String> = Vec::new();
+    let mut hostname: Option<String> = None;
+    let mut dns_name: Option<String> = None;
+    let mut ipv4: Option<String> = None;
+    let mut ipv6: Option<String> = None;
+    let mut tailnet: Option<String> = None;
+    let mut peers_online = 0u64;
+    let mut peers_total = 0u64;
+    let mut key_expiry: Option<String> = None;
+    let mut key_expired = false;
+    let mut auth_url_present = false;
+    let mut self_ips: Vec<String> = Vec::new();
+    if let Some(st) = &status_value {
+        backend = st.get("BackendState").and_then(Value::as_str).map(String::from);
+        auth_url_present = st.get("AuthURL").and_then(Value::as_str).map(|s| !s.is_empty()).unwrap_or(false);
+        if let Some(arr) = st.get("Health").and_then(Value::as_array) {
+            for item in arr {
+                if let Some(s) = item.as_str() {
+                    let cleaned = util::redact_line(s);
+                    if cleaned != "[REDACTED sensitive log entry]" {
+                        health_list.push(cleaned);
+                    } else {
+                        health_list.push("[已隐藏敏感提示]".to_string());
+                    }
+                }
+            }
+        }
+        if let Some(hel) = st.get("Self") {
+            hostname = hel.get("HostName").and_then(Value::as_str).map(String::from);
+            dns_name = hel.get("DNSName").and_then(Value::as_str).map(|s| s.trim_end_matches('.').to_string());
+            if let Some(ips) = hel.get("TailscaleIPs").and_then(Value::as_array) {
+                for ip in ips {
+                    if let Some(s) = ip.as_str() {
+                        self_ips.push(s.to_string());
+                        if s.contains('.') && !s.contains(':') && ipv4.is_none() {
+                            ipv4 = Some(s.to_string());
+                        } else if s.contains(':') && ipv6.is_none() {
+                            ipv6 = Some(s.to_string());
+                        }
+                    }
+                }
+            }
+            key_expiry = hel.get("KeyExpiry").and_then(Value::as_str).map(String::from);
+            if let Some(exp) = key_expiry.as_deref().and_then(util::parse_rfc3339_secs) {
+                key_expired = exp < now;
+            }
+        }
+        if let Some(t) = st.get("CurrentTailnet") {
+            tailnet = t.get("Name").and_then(Value::as_str).map(String::from);
+        }
+        if let Some(peers) = st.get("Peer").and_then(Value::as_object) {
+            peers_total = peers.len() as u64;
+            for p in peers.values() {
+                if p.get("Online").and_then(Value::as_bool) == Some(true) {
+                    peers_online += 1;
+                }
+            }
+        }
+    }
+
+    let display_hostname = dns_name
+        .as_ref()
+        .map(|d| d.split('.').next().unwrap_or(d).to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| hostname.clone());
+
+    let auth = read_auth(&runtime);
+    let auth_state = auth.get("state").and_then(Value::as_str).unwrap_or("idle").to_string();
+    let auth_attempts = auth.get("attempts").and_then(Value::as_u64).unwrap_or(0) as u32;
+    let auth_error = auth.get("lastError").and_then(Value::as_str).unwrap_or("").to_string();
+    let auth_enabled = cfg.auto_auth;
+    let helper_installed = health::package_installed(&cfg.auth_package);
+    let cooldown_until = auth.get("cooldownUntil").and_then(Value::as_u64).unwrap_or(0);
+    let next_retry_in = (cooldown_until as i64 - now).max(0);
+    let last_attempt_at = auth.get("lastAttemptAt").and_then(Value::as_u64).unwrap_or(0);
+    let last_success_at = auth.get("lastSuccessAt").and_then(Value::as_u64).unwrap_or(0);
+
+    let native = cfg.mode == "native";
+    let tun_exists = if native { health::iface_exists(&cfg.tun_name) } else { true };
+    let addrs = if native && tun_exists { health::iface_addrs(&cfg.tun_name) } else { Vec::new() };
+    let addrs_ok = ipv4.as_ref().map(|ip| addrs.iter().any(|a| a == ip)).unwrap_or(false);
+
+    let prefs_value = if backend.is_some() {
+        localapi::prefs(&sock, 600).ok()
+    } else {
+        None
+    };
+    let prefs = prefs_value.as_ref().map(|p| {
+        json!({
+            "acceptRoutes": p.get("RouteAll").and_then(Value::as_bool),
+            "acceptDNS": p.get("CorpDNS").and_then(Value::as_bool),
+            "exitNode": p.get("ExitNodeID").and_then(Value::as_str).unwrap_or(""),
+            "exitNodeAllowLanAccess": p.get("ExitNodeAllowLANAccess").and_then(Value::as_bool),
+            "advertiseRoutes": p.get("AdvertiseRoutes").and_then(Value::as_array).map(|a| !a.is_empty()).unwrap_or(false),
+        })
+    });
+
+    let ctx = Ctx {
+        enabled,
+        wanted,
+        supervisor_alive,
+        tailscaled_alive,
+        backend: backend.as_deref(),
+        health: &health_list,
+        auth_state: &auth_state,
+        auth_enabled,
+        helper_installed,
+        auth_attempts,
+        auth_error: &auth_error,
+        native,
+        tun_exists,
+        addrs_ok,
+        key_expired,
+    };
+    let verdict = classify(&ctx);
+
+    let mut diagnostics: Vec<Value> = Vec::new();
+    let mut diag = |code: &str, severity: &str, message: &str| {
+        diagnostics.push(json!({"code": code, "severity": severity, "message": message}));
+    };
+    if let Some(err) = &config_error {
+        diag("config-invalid", "error", err);
+    }
+    if enabled && wanted && !supervisor_alive {
+        diag("supervisor-down", "error", "nextd 守护进程未运行");
+    }
+    if enabled && wanted && supervisor_alive && !tailscaled_alive {
+        diag("daemon-stopped", "error", "tailscaled 进程未运行");
+    }
+    if tailscaled_alive && status_value.is_none() {
+        diag("api-unavailable", "error", backend_lookup_error.as_deref().unwrap_or("Tailscale 本地 API 不可用"));
+    }
+    if backend.as_deref() == Some("Running") {
+        if native && !tun_exists {
+            diag("native-interface-missing", "error", "Tailscale 虚拟网卡不存在");
+        } else if native && !addrs_ok {
+            diag("native-address-missing", "warning", "Tailscale 地址未出现在网卡上");
+        }
+    }
+    if !health_list.is_empty() {
+        diag("upstream-health", "warning", health_list.first().map(String::as_str).unwrap_or(""));
+    }
+    match backend.as_deref() {
+        Some("NeedsLogin") => diag("login-required", "warning", if auth_state == "attempting" { "正在自动恢复登录" } else { "登录会话已过期" }),
+        Some("NeedsMachineAuth") => diag("machine-auth-required", "warning", "等待管理员批准设备"),
+        _ => {}
+    }
+    if key_expired {
+        diag("key-expired", "warning", "设备密钥已过期");
+    }
+    if enabled && wanted && matches!(backend.as_deref(), Some("NeedsLogin") | Some("NeedsMachineAuth")) && !helper_installed {
+        diag("auth-helper-missing", "warning", "未安装登录助手，无法自动恢复登录");
+    }
+    let engine_info = engine::status_json();
+    if let Some(err) = engine_info.get("error").and_then(Value::as_str) {
+        if !err.is_empty() {
+            diag("engine-invalid", "error", err);
+        }
+    }
+
+    let web_ready = health::tcp_listening(cfg.web_port());
+    let lifecycle = match verdict.lifecycle {
+        "running" if !web_ready => "running",
+        l => l,
+    };
+    let key_expiry_days = key_expiry
+        .as_deref()
+        .and_then(util::parse_rfc3339_secs)
+        .map(|exp| (exp - now) / 86400);
+
+    let result = json!({
+        "schemaVersion": 3,
+        "name": "Tailscaled Next",
+        "moduleVersion": paths::module_version(),
+        "moduleId": "tailscaled-next",
+        "enabled": enabled,
+        "wanted": wanted,
+        "verdict": verdict.verdict,
+        "lifecycle": lifecycle,
+        "title": verdict.title,
+        "detail": verdict.detail,
+        "hint": verdict.hint,
+        "backendState": backend,
+        "health": health_list,
+        "hostname": display_hostname,
+        "dnsName": dns_name,
+        "tailnet": tailnet,
+        "ipv4": ipv4,
+        "ipv6": ipv6,
+        "peersOnline": peers_online,
+        "peersTotal": peers_total,
+        "keyExpiry": key_expiry,
+        "keyExpiryDays": key_expiry_days,
+        "keyExpired": key_expired,
+        "authUrlPresent": auth_url_present,
+        "mode": cfg.mode,
+        "lanMode": cfg.lan_mode,
+        "tunName": cfg.tun_name,
+        "webUrl": cfg.web_url(),
+        "webReady": web_ready,
+        "prefs": prefs,
+        "auth": {
+            "enabled": auth_enabled,
+            "helperInstalled": helper_installed,
+            "package": cfg.auth_package,
+            "state": auth_state,
+            "attempts": auth_attempts,
+            "lastError": auth_error,
+            "lastAttemptAt": last_attempt_at,
+            "lastSuccessAt": last_success_at,
+            "nextRetryIn": next_retry_in,
+        },
+        "runtime": {
+            "nextdPid": nextd_pid,
+            "nextdAlive": supervisor_alive,
+            "tailscaledPid": tailscaled_pid,
+            "tailscaledAlive": tailscaled_alive,
+        },
+        "engine": engine_info,
+        "diagnostics": diagnostics,
+        "queryMs": started.elapsed().as_millis() as u64,
+    });
+    result
+}
+
+fn tail_redacted(path: &std::path::Path, max_lines: usize) -> String {
+    let text = match fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(_) => return String::new(),
+    };
+    let start = if text.len() > 32768 {
+        let mut cut = text.len() - 32768;
+        while cut < text.len() && !text.is_char_boundary(cut) {
+            cut += 1;
+        }
+        cut
+    } else {
+        0
+    };
+    let tail: Vec<&str> = text[start..].lines().collect();
+    let skip = tail.len().saturating_sub(max_lines);
+    tail[skip..].iter().map(|l| util::redact_line(l)).collect::<Vec<_>>().join("\n")
+}
+
+pub fn collect_logs() -> String {
+    let mut out = String::new();
+    for (name, file) in [
+        ("nextd", paths::log_dir().join("nextd.log")),
+        ("tailscaled", paths::log_dir().join("tailscaled.log")),
+        ("web", paths::log_dir().join("web.log")),
+    ] {
+        out.push_str(&format!("=== {name}.log ===\n"));
+        let body = tail_redacted(&file, 80);
+        if body.is_empty() {
+            out.push_str("(暂无日志)\n");
+        } else {
+            out.push_str(&body);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// Slow path, intended for the "详细诊断" panel only: runs a few bounded `ip`
+/// probes and includes engine verification and config details.
+pub fn diagnostics_report() -> String {
+    let status = collect();
+    let cfg = config::load().unwrap_or_default();
+    let mut out = String::new();
+    out.push_str("Tailscaled Next 详细诊断\n");
+    out.push_str(&format!("模块版本: {}\n", paths::module_version()));
+    out.push_str(&format!(
+        "判定: {} / {} — {}\n",
+        status["verdict"].as_str().unwrap_or(""),
+        status["lifecycle"].as_str().unwrap_or(""),
+        status["title"].as_str().unwrap_or("")
+    ));
+    out.push_str(&format!("说明: {}\n", status["detail"].as_str().unwrap_or("")));
+    out.push_str(&format!(
+        "Tailscale 后端: {} | 主机: {} | IPv4: {} | peers: {}/{}\n",
+        status["backendState"].as_str().unwrap_or("null"),
+        status["hostname"].as_str().unwrap_or("-"),
+        status["ipv4"].as_str().unwrap_or("-"),
+        status["peersOnline"],
+        status["peersTotal"]
+    ));
+    out.push_str(&format!(
+        "引擎: {} (来源 {}，内置 {})，可用更新: {}\n",
+        status["engine"]["current"].as_str().unwrap_or("?"),
+        status["engine"]["source"].as_str().unwrap_or("?"),
+        status["engine"]["bundled"].as_str().unwrap_or("?"),
+        status["engine"]["latest"].as_str().unwrap_or("-")
+    ));
+    out.push_str(&format!("配置: mode={} lan={} tun={} web={} auto_auth={}\n", cfg.mode, cfg.lan_mode, cfg.tun_name, cfg.web_listen, cfg.auto_auth));
+    out.push_str(&format!("自动登录: {}\n", status["auth"]));
+    out.push_str(&format!("运行时: {}\n", status["runtime"]));
+    if let Some(arr) = status["diagnostics"].as_array() {
+        out.push_str("诊断项:\n");
+        for d in arr {
+            out.push_str(&format!(
+                "  - [{}] {}: {}\n",
+                d["severity"].as_str().unwrap_or(""),
+                d["code"].as_str().unwrap_or(""),
+                d["message"].as_str().unwrap_or("")
+            ));
+        }
+    }
+    // Bounded peer route checks for the first few peers.
+    if status["backendState"].as_str() == Some("Running") && status["mode"].as_str() == Some("native") {
+        out.push_str("Peer 路由探测 (最多 6 个):\n");
+        if let Ok(st) = localapi::status(&paths::socket_file(), 700) {
+            if let Some(peers) = st.get("Peer").and_then(Value::as_object) {
+                let mut checked = 0;
+                for p in peers.values() {
+                    if checked >= 6 {
+                        break;
+                    }
+                    let ips = p.get("TailscaleIPs").and_then(Value::as_array);
+                    let Some(ip) = ips.and_then(|a| a.first()).and_then(Value::as_str) else { continue };
+                    let route = util::capture_timeout(1, "ip", &["-o", "route", "get", ip]);
+                    let line = match route {
+                        Ok((0, stdout, _)) => stdout.trim().lines().next().unwrap_or("").to_string(),
+                        Ok((code, _, err)) => format!("失败({code}) {}", err.trim()),
+                        Err(e) => e,
+                    };
+                    let ok = line.contains(&format!("dev {}", cfg.tun_name));
+                    out.push_str(&format!("  {} {} {}\n", if ok { "OK " } else { "ERR" }, ip, line));
+                    checked += 1;
+                }
+            }
+        }
+    }
+    out.push('\n');
+    out.push_str("=== 最近日志 ===\n");
+    out.push_str(&collect_logs());
+    let _ = util::now_ms();
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn base<'a>() -> Ctx<'a> {
+        Ctx {
+            enabled: true,
+            wanted: true,
+            supervisor_alive: true,
+            tailscaled_alive: true,
+            backend: Some("Running"),
+            health: &[],
+            auth_state: "idle",
+            auth_enabled: true,
+            helper_installed: true,
+            auth_attempts: 0,
+            auth_error: "",
+            native: true,
+            tun_exists: true,
+            addrs_ok: true,
+            key_expired: false,
+        }
+    }
+
+    #[test]
+    fn ok_path() {
+        let v = classify(&base());
+        assert_eq!(v.verdict, "ok");
+        assert_eq!(v.lifecycle, "running");
+    }
+
+    #[test]
+    fn disabled_and_stopped() {
+        let mut c = base();
+        c.enabled = false;
+        assert_eq!(classify(&c).verdict, "disabled");
+        let mut c = base();
+        c.wanted = false;
+        assert_eq!(classify(&c).verdict, "stopped");
+    }
+
+    #[test]
+    fn supervisor_down_vs_tailscaled_down() {
+        let mut c = base();
+        c.supervisor_alive = false;
+        assert_eq!(classify(&c).verdict, "degraded");
+        c.tailscaled_alive = false;
+        assert_eq!(classify(&c).verdict, "daemon-down");
+    }
+
+    #[test]
+    fn needs_login_states() {
+        let mut c = base();
+        c.backend = Some("NeedsLogin");
+        let v = classify(&c);
+        assert_eq!(v.verdict, "needs-login");
+        assert_eq!(v.hint, "wait");
+        c.auth_state = "attempting";
+        assert_eq!(classify(&c).title, "正在自动恢复登录…");
+        c.auth_state = "failed";
+        c.auth_error = "timeout";
+        let v = classify(&c);
+        assert_eq!(v.hint, "login");
+        assert!(v.detail.contains("timeout"));
+        c.helper_installed = false;
+        assert!(classify(&c).detail.contains("登录助手"));
+    }
+
+    #[test]
+    fn key_expiry_and_network_health() {
+        let mut c = base();
+        c.backend = Some("NeedsLogin");
+        c.key_expired = true;
+        assert_eq!(classify(&c).verdict, "login-expired");
+        let h = vec!["not connected to home DERP".to_string()];
+        let mut c = base();
+        c.health = &h;
+        assert_eq!(classify(&c).verdict, "network-issue");
+        let h2 = vec!["Some peers are advertising routes".to_string()];
+        let mut c = base();
+        c.health = &h2;
+        assert_eq!(classify(&c).verdict, "degraded");
+    }
+
+    #[test]
+    fn data_plane_checks() {
+        let mut c = base();
+        c.tun_exists = false;
+        assert_eq!(classify(&c).verdict, "degraded");
+        let mut c = base();
+        c.addrs_ok = false;
+        assert_eq!(classify(&c).verdict, "degraded");
+    }
+
+    #[test]
+    fn timestamp_parsing() {
+        assert_eq!(util::parse_rfc3339_secs("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(util::parse_rfc3339_secs("2027-05-08T01:38:34Z"), Some(1809740314));
+        assert_eq!(util::parse_rfc3339_secs("not-a-date"), None);
+    }
+
+    #[test]
+    fn redaction() {
+        assert!(util::redact_line("visit https://example.com/a/b now").contains("[REDACTED_URL]"));
+        assert_eq!(util::redact_line("https://login.tailscale.com/a/xyz"), "[REDACTED_URL]");
+        assert!(util::redact_line("AuthURL=https://x").contains("REDACTED"));
+        assert_eq!(util::redact_line("tskey-auth-abc"), "[REDACTED sensitive log entry]");
+        assert_eq!(util::redact_line("plain line"), "plain line");
+    }
+}

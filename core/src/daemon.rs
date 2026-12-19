@@ -1,0 +1,1529 @@
+use serde_json::{json, Value};
+use std::fs::{self, File, OpenOptions};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::io::AsRawFd;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::process::CommandExt;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use crate::{config, engine, health, localapi, paths, util};
+
+static SIG_PIPE_WR: AtomicI32 = AtomicI32::new(-1);
+
+extern "C" fn sig_handler(_sig: libc::c_int) {
+    let fd = SIG_PIPE_WR.load(Ordering::Relaxed);
+    if fd >= 0 {
+        let byte: u8 = b'x';
+        unsafe {
+            libc::write(fd, &byte as *const u8 as *const libc::c_void, 1);
+        }
+    }
+}
+
+fn log_line(level: &str, message: &str) {
+    static LOCK: Mutex<()> = Mutex::new(());
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = paths::log_dir();
+    let _ = fs::create_dir_all(&dir);
+    let path = dir.join("nextd.log");
+    let size = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+    if size > 512 * 1024 {
+        let _ = OpenOptions::new().write(true).truncate(true).open(&path);
+    }
+    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = writeln!(f, "{} [{}] {}", util::fmt_utc(util::now_secs()), level, util::redact_line(message));
+    }
+}
+
+fn log_info(msg: &str) {
+    log_line("INFO", msg);
+}
+fn log_error(msg: &str) {
+    log_line("ERROR", msg);
+}
+
+fn append_component_log(file: &str, line: &str) {
+    static LOCK: Mutex<()> = Mutex::new(());
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = paths::log_dir();
+    let _ = fs::create_dir_all(&dir);
+    let path = dir.join(file);
+    let size = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+    if size > 512 * 1024 {
+        let _ = OpenOptions::new().write(true).truncate(true).open(&path);
+    }
+    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = writeln!(f, "{}", util::redact_line(line));
+    }
+}
+
+fn spawn_reader<R: Read + Send + 'static>(reader: R, logfile: &'static str) {
+    thread::spawn(move || {
+        let mut br = BufReader::new(reader);
+        let mut buf = Vec::new();
+        loop {
+            buf.clear();
+            match br.read_until(b'\n', &mut buf) {
+                Ok(0) => break,
+                Ok(_) => {
+                    let line = String::from_utf8_lossy(&buf);
+                    append_component_log(logfile, line.trim_end_matches(['\r', '\n']));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+}
+
+fn escaped_command(program: &Path, args: &[String], envs: &[(String, Option<String>)]) -> Command {
+    let mut cmd = Command::new(program);
+    cmd.args(args);
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    for (k, v) in envs {
+        match v {
+            Some(val) => {
+                cmd.env(k, val);
+            }
+            None => {
+                cmd.env_remove(k);
+            }
+        }
+    }
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+    cmd
+}
+
+fn stop_child(child: &mut Child, grace_ms: u64) {
+    let pid = child.id() as i32;
+    unsafe {
+        libc::kill(pid, libc::SIGTERM);
+    }
+    let deadline = Instant::now() + Duration::from_millis(grace_ms);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return,
+            Ok(None) => {}
+            Err(_) => return,
+        }
+        if Instant::now() >= deadline {
+            break;
+        }
+        thread::sleep(Duration::from_millis(12));
+    }
+    unsafe {
+        libc::kill(pid, libc::SIGKILL);
+    }
+    let _ = child.wait();
+}
+
+fn escape_self_cgroup() {
+    let pid = std::process::id().to_string();
+    let needs_escape = fs::read_to_string("/proc/self/cgroup")
+        .map(|cg| {
+            cg.lines().any(|l| {
+                l.splitn(3, ':')
+                    .nth(2)
+                    .map(|p| p.starts_with("/apps") || p.contains("/uid_") || p.contains("/pid_"))
+                    .unwrap_or(false)
+            })
+        })
+        .unwrap_or(false);
+    if !needs_escape {
+        return;
+    }
+    let _ = fs::write("/sys/fs/cgroup/cgroup.procs", &pid);
+    if let Ok(mi) = fs::read_to_string("/proc/self/mountinfo") {
+        for line in mi.lines() {
+            let Some((left, right)) = line.split_once(" - ") else { continue };
+            let lf: Vec<&str> = left.split_whitespace().collect();
+            let rf: Vec<&str> = right.split_whitespace().collect();
+            if lf.len() < 5 || lf[3] != "/" {
+                continue;
+            }
+            let mount = lf[4];
+            match rf.first().copied() {
+                Some("cgroup2") => {
+                    let _ = fs::write(format!("{mount}/cgroup.procs"), &pid);
+                }
+                Some("cgroup") => {
+                    if fs::write(format!("{mount}/cgroup.procs"), &pid).is_err() {
+                        let _ = fs::write(format!("{mount}/tasks"), &pid);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    log_info(&format!("cgroup escape attempted for nextd pid {pid}"));
+}
+
+fn setup_signal_pipe() -> i32 {
+    let mut fds = [0i32; 2];
+    if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+        return -1;
+    }
+    unsafe {
+        libc::fcntl(fds[1], libc::F_SETFD, libc::FD_CLOEXEC);
+    }
+    SIG_PIPE_WR.store(fds[1], Ordering::Relaxed);
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+        for sig in [libc::SIGCHLD, libc::SIGTERM, libc::SIGINT] {
+            let mut sa: libc::sigaction = std::mem::zeroed();
+            sa.sa_sigaction = sig_handler as usize;
+            sa.sa_flags = libc::SA_RESTART | libc::SA_NOCLDSTOP;
+            libc::sigemptyset(&mut sa.sa_mask);
+            libc::sigaction(sig, &sa, std::ptr::null_mut());
+        }
+        let fl = libc::fcntl(fds[0], libc::F_GETFL);
+        libc::fcntl(fds[0], libc::F_SETFL, fl | libc::O_NONBLOCK);
+    }
+    fds[0]
+}
+
+#[derive(Clone, Debug)]
+struct AuthState {
+    state: String,
+    attempts: u32,
+    last_error: String,
+    last_attempt_at: u64,
+    last_success_at: u64,
+    cooldown_until: u64,
+    helper_started_at: u64,
+}
+
+impl Default for AuthState {
+    fn default() -> Self {
+        AuthState {
+            state: "idle".into(),
+            attempts: 0,
+            last_error: String::new(),
+            last_attempt_at: 0,
+            last_success_at: 0,
+            cooldown_until: 0,
+            helper_started_at: 0,
+        }
+    }
+}
+
+impl AuthState {
+    fn to_json(&self) -> Value {
+        json!({
+            "state": self.state,
+            "attempts": self.attempts,
+            "lastError": self.last_error,
+            "lastAttemptAt": self.last_attempt_at,
+            "lastSuccessAt": self.last_success_at,
+            "cooldownUntil": self.cooldown_until,
+            "helperStartedAt": self.helper_started_at,
+        })
+    }
+    fn load() -> AuthState {
+        let mut st = AuthState::default();
+        if let Ok(text) = fs::read_to_string(paths::auth_file()) {
+            if let Ok(v) = serde_json::from_str::<Value>(&text) {
+                st.state = v.get("state").and_then(Value::as_str).unwrap_or("idle").to_string();
+                st.attempts = v.get("attempts").and_then(Value::as_u64).unwrap_or(0) as u32;
+                st.last_error = v.get("lastError").and_then(Value::as_str).unwrap_or("").to_string();
+                st.last_attempt_at = v.get("lastAttemptAt").and_then(Value::as_u64).unwrap_or(0);
+                st.last_success_at = v.get("lastSuccessAt").and_then(Value::as_u64).unwrap_or(0);
+                st.cooldown_until = v.get("cooldownUntil").and_then(Value::as_u64).unwrap_or(0);
+                st.helper_started_at = v.get("helperStartedAt").and_then(Value::as_u64).unwrap_or(0);
+            }
+        }
+        st
+    }
+}
+
+struct Daemon {
+    listener: UnixListener,
+    sig_r: i32,
+    cfg: config::Config,
+    enabled: bool,
+    wanted: bool,
+    tailscaled: Option<Child>,
+    tailscaled_pid: i32,
+    daemon_started_at: u64,
+    web: Option<Child>,
+    web_pid: i32,
+    web_backoff_until: u64,
+    auth: AuthState,
+    login_child: Option<Child>,
+    auth_url: Arc<Mutex<String>>,
+    last_status: Option<Value>,
+    last_backend: Option<String>,
+    lifecycle: String,
+    backoff_secs: u64,
+    next_restart_at: u64,
+    next_health_at: u64,
+    exit: bool,
+    registered: Option<File>,
+}
+
+impl Daemon {
+    fn write_runtime(&self) {
+        let runtime = json!({
+            "updatedAt": util::now_secs(),
+            "wanted": self.wanted,
+            "lifecycle": self.lifecycle,
+            "nextdPid": std::process::id(),
+            "daemonPid": self.tailscaled_pid,
+            "daemonStartedAt": self.daemon_started_at,
+            "webPid": self.web_pid,
+            "auth": self.auth.to_json(),
+        });
+        let _ = util::write_private(&paths::runtime_file(), runtime.to_string().as_bytes());
+    }
+
+    fn save_auth(&self) {
+        let _ = util::write_private(&paths::auth_file(), self.auth.to_json().to_string().as_bytes());
+    }
+
+    fn set_wanted(&mut self, value: bool) {
+        self.wanted = value;
+        let _ = util::write_private(&paths::wanted_file(), if value { b"1\n" } else { b"0\n" });
+    }
+
+    fn service_env(&self) -> Vec<(String, Option<String>)> {
+        let mut envs: Vec<(String, Option<String>)> = Vec::new();
+        envs.push((
+            "TS_FORCE_LINUX_BIND_TO_DEVICE".into(),
+            if self.cfg.mode == "native" { Some("true".into()) } else { None },
+        ));
+        if self.cfg.mode == "native" && matches!(self.cfg.lan_mode.as_str(), "auto" | "local") {
+            envs.push(("KST_LOCAL_LAN_TUN".into(), Some(self.cfg.tun_name.clone())));
+            envs.push(("KST_LAN_MODE".into(), Some(self.cfg.lan_mode.clone())));
+        } else {
+            envs.push(("KST_LOCAL_LAN_TUN".into(), None));
+            envs.push(("KST_LAN_MODE".into(), None));
+        }
+        let proxy = if self.cfg.control_proxy.is_empty() { None } else { Some(self.cfg.control_proxy.clone()) };
+        for key in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"] {
+            envs.push((key.into(), proxy.clone()));
+        }
+        envs.push(("NO_PROXY".into(), proxy.as_ref().map(|_| "127.0.0.1,localhost".to_string())));
+        envs.push(("no_proxy".into(), proxy.as_ref().map(|_| "127.0.0.1,localhost".to_string())));
+        envs
+    }
+
+    fn spawn_tailscaled(&mut self) -> Result<(), String> {
+        if let Some(msg) = util::migrate_legacy_state_if_needed() {
+            log_info(&msg);
+        }
+        let eng = engine::select()?;
+        if self.cfg.mode == "userspace" && !eng.hev.exists() {
+            return Err("用户空间 helper 不存在".into());
+        }
+        let args: Vec<String> = {
+            let tun = if self.cfg.mode == "native" { self.cfg.tun_name.clone() } else { "userspace-networking".into() };
+            let mut a = vec![
+                format!("--tun={tun}"),
+                format!("--state={}", paths::state_file().display()),
+                format!("--statedir={}", paths::data_dir().display()),
+                format!("--socket={}", paths::socket_file().display()),
+                format!("--port={}", self.cfg.port),
+                "--no-logs-no-support".to_string(),
+            ];
+            if self.cfg.mode == "userspace" {
+                a.push(format!("--socks5-server={}", self.cfg.socks_listen));
+            }
+            a
+        };
+        let envs = self.service_env();
+        let fresh = !paths::state_file().exists();
+        let mut child = escaped_command(&eng.tailscaled, &args, &envs).spawn().map_err(|e| format!("启动 tailscaled 失败：{e}"))?;
+        if let Some(out) = child.stdout.take() {
+            spawn_reader(out, "tailscaled.log");
+        }
+        if let Some(err) = child.stderr.take() {
+            spawn_reader(err, "tailscaled.log");
+        }
+        self.tailscaled_pid = child.id() as i32;
+        log_info(&format!(
+            "spawned tailscaled pid {} ({}, engine {})",
+            self.tailscaled_pid, self.cfg.mode, eng.version
+        ));
+        self.tailscaled = Some(child);
+        self.daemon_started_at = util::now_secs();
+        self.next_restart_at = 0;
+        if self.wait_ready(6000) {
+            if fresh {
+                self.init_fresh_prefs(&eng);
+            }
+            Ok(())
+        } else {
+            log_error("tailscaled did not become ready within 6s");
+            self.stop_tailscaled();
+            Err("Tailscale 启动超时".into())
+        }
+    }
+
+    fn init_fresh_prefs(&self, eng: &engine::Engine) {
+        let mut hostname = self.cfg.device_hostname.clone();
+        if hostname.is_empty() {
+            if let Ok((0, out, _)) = util::capture_timeout(1, "getprop", &["ro.product.name"]) {
+                hostname = out.trim().to_string();
+            }
+        }
+        if hostname.is_empty() {
+            hostname = "android".into();
+        }
+        let sock = paths::socket_file().to_string_lossy().to_string();
+        let hostname_arg = format!("--hostname={hostname}");
+        let (code, _, err) = match util::capture_timeout(
+            4,
+            eng.tailscale.to_str().unwrap_or("/system/bin/false"),
+            &[&format!("--socket={sock}"), "set", &hostname_arg, "--accept-dns=false", "--accept-routes=false", "--exit-node="],
+        ) {
+            Ok(v) => v,
+            Err(_) => return,
+        };
+        if code != 0 {
+            log_info(&format!("fresh prefs init failed: {}", err.trim()));
+        }
+    }
+
+    fn wait_ready(&mut self, timeout_ms: u64) -> bool {
+        let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+        loop {
+            if let Ok(()) = localapi::status(&paths::socket_file(), 250).map(|_| ()) {
+                return true;
+            }
+            if let Some(child) = self.tailscaled.as_mut() {
+                if let Ok(Some(_)) = child.try_wait() {
+                    return false;
+                }
+            } else {
+                return false;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(12));
+        }
+    }
+
+    fn stop_tailscaled(&mut self) {
+        if let Some(mut child) = self.tailscaled.take() {
+            stop_child(&mut child, 2500);
+        }
+        self.tailscaled_pid = 0;
+        let _ = fs::remove_file(paths::socket_file());
+    }
+
+    fn spawn_web(&mut self) -> Result<(), String> {
+        if health::tcp_listening(self.cfg.web_port()) {
+            return Ok(());
+        }
+        if let Some(child) = self.web.as_mut() {
+            if let Ok(Some(_)) = child.try_wait() {
+                self.web = None;
+                self.web_pid = 0;
+            }
+        }
+        let eng = engine::select()?;
+        let args = vec![
+            format!("--socket={}", paths::socket_file().display()),
+            "web".into(),
+            format!("--listen={}", self.cfg.web_listen),
+        ];
+        let mut child = escaped_command(&eng.tailscale, &args, &[]).spawn().map_err(|e| format!("启动 web 面板失败：{e}"))?;
+        if let Some(out) = child.stdout.take() {
+            spawn_reader(out, "web.log");
+        }
+        if let Some(err) = child.stderr.take() {
+            spawn_reader(err, "web.log");
+        }
+        self.web_pid = child.id() as i32;
+        self.web = Some(child);
+        let deadline = Instant::now() + Duration::from_millis(3000);
+        loop {
+            if health::tcp_listening(self.cfg.web_port()) {
+                return Ok(());
+            }
+            if let Some(c) = self.web.as_mut() {
+                if let Ok(Some(_)) = c.try_wait() {
+                    self.web = None;
+                    self.web_pid = 0;
+                    return Err("web 面板进程提前退出".into());
+                }
+            }
+            if Instant::now() >= deadline {
+                self.stop_web();
+                return Err("web 面板启动超时".into());
+            }
+            thread::sleep(Duration::from_millis(15));
+        }
+    }
+
+    fn stop_web(&mut self) {
+        if let Some(mut c) = self.web.take() {
+            stop_child(&mut c, 1000);
+        }
+        self.web_pid = 0;
+    }
+
+    fn stop_all_components(&mut self) {
+        self.stop_login_child();
+        self.stop_web();
+        self.stop_tailscaled();
+    }
+
+    fn stop_login_child(&mut self) {
+        if let Some(mut c) = self.login_child.take() {
+            stop_child(&mut c, 500);
+        }
+    }
+
+    fn start_runtime(&mut self) -> Result<(), String> {
+        if !self.enabled {
+            return Err("模块已禁用".into());
+        }
+        if let Some(msg) = util::migrate_legacy_state_if_needed() {
+            log_info(&msg);
+        }
+        self.lifecycle = "starting".into();
+        self.write_runtime();
+        self.stop_web();
+        if self.tailscaled.is_none() {
+            if let Err(e) = self.spawn_tailscaled() {
+                self.lifecycle = "failed".into();
+                self.backoff_secs = 1;
+                self.next_restart_at = util::now_secs() + 1;
+                self.write_runtime();
+                return Err(e);
+            }
+        }
+        if let Err(e) = self.spawn_web() {
+            log_info(&format!("web panel start failed: {e}"));
+        }
+        self.lifecycle = "running".into();
+        self.write_runtime();
+        self.next_health_at = util::now_secs() + 2;
+        Ok(())
+    }
+
+    fn stop_runtime(&mut self) {
+        self.stop_all_components();
+        self.lifecycle = if !self.enabled { "disabled".into() } else { "stopped".into() };
+        self.next_restart_at = 0;
+        self.write_runtime();
+    }
+
+    fn restart_runtime(&mut self) -> Result<(), String> {
+        if !self.enabled {
+            return Err("模块已禁用".into());
+        }
+        self.set_wanted(true);
+        self.stop_all_components();
+        self.start_runtime()
+    }
+
+    fn helper_installed(&self) -> bool {
+        health::package_installed(&self.cfg.auth_package)
+    }
+
+    fn am_bin() -> &'static str {
+        if Path::new("/system/bin/am").exists() {
+            "/system/bin/am"
+        } else {
+            "am"
+        }
+    }
+
+    fn helper_process_alive(&self) -> bool {
+        match util::capture_timeout(2, "pidof", &[self.cfg.auth_package.as_str()]) {
+            Ok((0, out, _)) => !out.trim().is_empty(),
+            _ => false,
+        }
+    }
+
+    /// ZUI blocks component starts from com.android.shell ("auto-run"), so the
+    /// daemon triggers the already-running helper process with an explicit
+    /// broadcast instead of starting its service.
+    fn start_helper(&self, url: &str) -> Result<(), String> {
+        if !self.helper_process_alive() {
+            return Err("登录助手未在后台运行，请先在桌面打开一次“Tailscaled Next 登录助手”完成账户绑定".into());
+        }
+        let action = format!("{}.TRIGGER", self.cfg.auth_package);
+        let receiver = format!("{}/.AuthReceiver", self.cfg.auth_package);
+        let (code, out, err) = util::capture_timeout(
+            8,
+            Self::am_bin(),
+            &["broadcast", "-a", &action, "-n", &receiver, "--es", "auth_url", url],
+        )?;
+        let combined = format!("{} {}", out.trim(), err.trim());
+        if code != 0
+            || !combined.contains("Broadcast completed")
+            || combined.contains("Error:")
+            || combined.contains("Exception")
+            || combined.contains("Permission Denial")
+        {
+            return Err(util::redact_line(&combined).chars().take(180).collect());
+        }
+        Ok(())
+    }
+
+    fn stop_helper(&self) {
+        let action = format!("{}.STOP", self.cfg.auth_package);
+        let receiver = format!("{}/.AuthReceiver", self.cfg.auth_package);
+        let _ = util::capture_timeout(5, Self::am_bin(), &["broadcast", "-a", &action, "-n", &receiver]);
+    }
+
+    fn ensure_auth_url(&mut self) -> Option<String> {
+        {
+            let guard = self.auth_url.lock().ok()?;
+            if !guard.is_empty() {
+                return Some(guard.clone());
+            }
+        }
+        if let Some(last) = &self.last_status {
+            if let Some(url) = last.get("AuthURL").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                if let Ok(mut guard) = self.auth_url.lock() {
+                    *guard = url.to_string();
+                }
+                let _ = util::write_private(&paths::auth_url_file(), format!("{url}\n").as_bytes());
+                return Some(url.to_string());
+            }
+        }
+        if let Some(url) = util::read_trim(&paths::auth_url_file()).filter(|u| u.starts_with("https://login.tailscale.com/a/")) {
+            if let Ok(mut guard) = self.auth_url.lock() {
+                *guard = url.clone();
+            }
+            return Some(url);
+        }
+        // Ask tailscaled to start an interactive login. The CLI blocks until the
+        // browser finishes; our reader thread captures the auth URL and the child
+        // is cleaned up when the backend reaches Running.
+        let eng = engine::select().ok()?;
+        let sock = paths::socket_file();
+        let args = vec!["--socket".to_string(), sock.to_string_lossy().to_string(), "login".to_string()];
+        let mut child = escaped_command(&eng.tailscale, &args, &[]).spawn().ok()?;
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+        self.login_child = Some(child);
+        let shared = self.auth_url.clone();
+        let handle_stream = |reader: Box<dyn Read + Send>, shared: Arc<Mutex<String>>| {
+            thread::spawn(move || {
+                let mut br = BufReader::new(reader);
+                let mut buf = Vec::new();
+                loop {
+                    buf.clear();
+                    match br.read_until(b'\n', &mut buf) {
+                        Ok(0) => break,
+                        Ok(_) => {
+                            let line = String::from_utf8_lossy(&buf).trim().to_string();
+                            if let Some(pos) = line.find("https://login.tailscale.com/a/") {
+                                let rest = &line[pos..];
+                                let url: String = rest.chars().take_while(|c| !c.is_whitespace() && *c != '"').collect();
+                                if url.len() > 40 {
+                                    if let Ok(mut g) = shared.lock() {
+                                        if g.is_empty() {
+                                            *g = url.clone();
+                                        }
+                                    }
+                                    let _ = util::write_private(&paths::auth_url_file(), format!("{url}\n").as_bytes());
+                                }
+                            }
+                            if !line.is_empty() {
+                                log_info(&format!("tailscale login: {line}"));
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+            })
+        };
+        if let Some(o) = stdout {
+            handle_stream(Box::new(o), shared.clone());
+        }
+        if let Some(e) = stderr {
+            handle_stream(Box::new(e), shared.clone());
+        }
+        let deadline = Instant::now() + Duration::from_millis(4000);
+        loop {
+            if let Ok(g) = shared.lock() {
+                if !g.is_empty() {
+                    return Some(g.clone());
+                }
+            }
+            if let Ok(st) = localapi::status(&paths::socket_file(), 250) {
+                if let Some(url) = st.get("AuthURL").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                    if let Ok(mut g) = shared.lock() {
+                        *g = url.to_string();
+                    }
+                    let _ = util::write_private(&paths::auth_url_file(), format!("{url}\n").as_bytes());
+                    return Some(url.to_string());
+                }
+            }
+            if Instant::now() >= deadline {
+                return None;
+            }
+            thread::sleep(Duration::from_millis(30));
+        }
+    }
+
+    fn auth_success(&mut self) {
+        let now = util::now_secs();
+        log_info("auto login recovered: backend is Running");
+        self.auth.state = "idle".into();
+        self.auth.attempts = 0;
+        self.auth.last_error.clear();
+        self.auth.last_success_at = now;
+        self.auth.cooldown_until = 0;
+        self.auth.helper_started_at = 0;
+        self.stop_helper();
+        self.stop_login_child();
+        let _ = fs::remove_file(paths::auth_url_file());
+        if let Ok(mut g) = self.auth_url.lock() {
+            g.clear();
+        }
+        self.save_auth();
+        self.write_runtime();
+    }
+
+    fn auth_fail(&mut self, reason: &str) {
+        let now = util::now_secs();
+        self.auth.attempts = self.auth.attempts.saturating_add(1);
+        self.auth.last_error = reason.to_string();
+        self.auth.state = if self.auth.attempts >= 3 { "failed".into() } else { "cooldown".into() };
+        let delay = 15u64.saturating_mul(1u64 << (self.auth.attempts.saturating_sub(1)).min(5)).min(300);
+        self.auth.cooldown_until = now + delay;
+        self.auth.helper_started_at = 0;
+        self.stop_helper();
+        self.stop_login_child();
+        log_error(&format!("auto login attempt failed ({}/3): {reason}", self.auth.attempts));
+        self.save_auth();
+        self.write_runtime();
+    }
+
+    fn trigger_auth(&mut self) {
+        if !self.cfg.auto_auth {
+            return;
+        }
+        if !self.helper_installed() {
+            self.auth.last_error = "未安装登录助手".into();
+            self.save_auth();
+            return;
+        }
+        let st_auth_url = self
+            .last_status
+            .as_ref()
+            .and_then(|s| s.get("AuthURL"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+        let url = match st_auth_url.or_else(|| self.ensure_auth_url()) {
+            Some(u) => u,
+            None => {
+                self.auth_fail("无法获取登录链接");
+                return;
+            }
+        };
+        let now = util::now_secs();
+        match self.start_helper(&url) {
+            Ok(()) => {
+                self.auth.state = "attempting".into();
+                self.auth.last_attempt_at = now;
+                self.auth.helper_started_at = now;
+                self.auth.last_error.clear();
+                log_info("auto login helper started");
+                self.save_auth();
+                self.write_runtime();
+            }
+            Err(e) => {
+                self.auth_fail(&format!("无法启动登录助手：{e}"));
+            }
+        }
+    }
+
+    fn check_auth(&mut self, backend: Option<&str>) {
+        let now = util::now_secs();
+        if backend == Some("Running") {
+            if self.auth.state == "attempting"
+                || self.auth.attempts > 0
+                || self.auth.state == "failed"
+                || self.auth.state == "cooldown"
+                || !self.auth.last_error.is_empty()
+                || self.login_child.is_some()
+            {
+                self.auth_success();
+            }
+            return;
+        }
+        if backend != Some("NeedsLogin") {
+            if self.auth.state == "attempting" {
+                self.auth.state = "idle".into();
+                self.auth.helper_started_at = 0;
+                self.stop_helper();
+                self.stop_login_child();
+                self.save_auth();
+                self.write_runtime();
+            }
+            return;
+        }
+        if self.auth.state == "attempting" {
+            if now.saturating_sub(self.auth.helper_started_at) > 60 {
+                self.auth_fail("自动登录超时");
+            }
+            return;
+        }
+        if !self.cfg.auto_auth || !self.helper_installed() {
+            return;
+        }
+        if self.auth.state == "failed" && self.auth.attempts >= 3 {
+            return;
+        }
+        if now < self.auth.cooldown_until {
+            return;
+        }
+        if now.saturating_sub(self.auth.last_attempt_at) < 5 {
+            return;
+        }
+        self.trigger_auth();
+    }
+
+    fn open_login_visible(&mut self) -> Result<Value, String> {
+        if !self.helper_installed() {
+            return Err("未安装登录助手".into());
+        }
+        let url = self
+            .last_status
+            .as_ref()
+            .and_then(|s| s.get("AuthURL"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .or_else(|| self.ensure_auth_url());
+        let comp = format!("{}/.LoginActivity", self.cfg.auth_package);
+        let mut args = vec!["start", "-n", &comp];
+        let url_owned = url.unwrap_or_default();
+        if !url_owned.is_empty() {
+            args.push("--es");
+            args.push("auth_url");
+            args.push(&url_owned);
+        }
+        let (code, out, err) = util::capture_timeout(8, Self::am_bin(), &args)?;
+        let combined = format!("{} {}", out.trim(), err.trim());
+        if code == 0 && !combined.contains("Error:") && !combined.contains("Exception") && !combined.contains("Permission Denial") {
+            return Ok(json!({"ok": true, "message": "已打开登录助手，请完成 Microsoft 登录后关闭窗口"}));
+        }
+        // ZUI may block starts from com.android.shell; fall back to monkey
+        // before telling the user to open the launcher icon manually.
+        if let Ok((mcode, mout, _)) = util::capture_timeout(
+            8,
+            "monkey",
+            &["-p", &self.cfg.auth_package, "-c", "android.intent.category.LAUNCHER", "1"],
+        ) {
+            if mcode == 0 && mout.contains("Events injected: 1") {
+                return Ok(json!({"ok": true, "message": "已打开登录助手，请完成 Microsoft 登录后关闭窗口"}));
+            }
+        }
+        Err(format!(
+            "系统限制后台拉起界面，请手动打开桌面上的“Tailscaled Next 登录助手”应用完成绑定（{}）",
+            util::redact_line(&combined).chars().take(120).collect::<String>()
+        ))
+    }
+
+    fn get_auth_url(&mut self) -> Result<String, String> {
+        self.ensure_auth_url().ok_or_else(|| "无法获取 Tailscale 登录链接，请确认 Tailscale 正在运行".to_string())
+    }
+
+    fn cmd_engine_apply(&mut self) -> Value {
+        let (target, version) = match engine::ready_target() {
+            Ok(v) => v,
+            Err(e) => return json!({"ok": false, "message": e}),
+        };
+        let current = match engine::select() {
+            Ok(e) => e,
+            Err(e) => return json!({"ok": false, "message": e}),
+        };
+        if !engine::version_at_least(&version, &current.version) {
+            return json!({"ok": false, "message": "引擎降级被拒绝"});
+        }
+        let was_running = self
+            .last_status
+            .as_ref()
+            .and_then(|s| s.get("BackendState"))
+            .and_then(Value::as_str)
+            == Some("Running");
+        let prev_external = engine::current_external();
+        let state_path = paths::state_file();
+        let backup = paths::run_dir().join("state.engine-backup");
+        let had_state = state_path.exists();
+        if had_state {
+            if let Err(e) = fs::copy(&state_path, &backup) {
+                return json!({"ok": false, "message": format!("备份状态失败：{e}")});
+            }
+        }
+        self.stop_all_components();
+        if let Err(e) = engine::set_current(Some(&target)) {
+            let _ = self.start_runtime();
+            return json!({"ok": false, "message": format!("切换引擎失败：{e}")});
+        }
+        let started = self.start_runtime();
+        let mut running_ok = started.is_ok();
+        if running_ok && was_running {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            running_ok = false;
+            loop {
+                if let Ok(st) = localapi::status(&paths::socket_file(), 500) {
+                    if st.get("BackendState").and_then(Value::as_str) == Some("Running") {
+                        running_ok = true;
+                        break;
+                    }
+                }
+                if Instant::now() >= deadline {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(150));
+            }
+        }
+        if running_ok {
+            engine::clear_ready();
+            log_info(&format!("engine switched to {version}"));
+            self.last_status = localapi::status(&paths::socket_file(), 500).ok();
+            return json!({"ok": true, "message": format!("引擎已更新到 {version}"), "engine": engine::status_json()});
+        }
+        // Rollback engine pointer and saved identity.
+        log_error("new engine failed to regain running state; rolling back");
+        self.stop_all_components();
+        let _ = engine::set_current(prev_external.as_deref());
+        if had_state {
+            if let Ok(data) = fs::read(&backup) {
+                let _ = util::atomic_write(&state_path, &data, 0o600);
+            }
+        }
+        let _ = fs::remove_file(&backup);
+        let _ = self.start_runtime();
+        json!({"ok": false, "message": "新引擎启动失败，已回滚到原引擎"})
+    }
+
+    fn dispatch(&mut self, value: &Value) -> Value {
+        let cmd = value.get("cmd").and_then(Value::as_str).unwrap_or("");
+        match cmd {
+            "ping" => json!({"ok": true, "message": "pong", "pid": std::process::id()}),
+            "start" => {
+                self.enabled = !(paths::mod_dir().join("disable").exists() || paths::mod_dir().join("remove").exists());
+                if !self.enabled {
+                    return json!({"ok": false, "message": "模块已禁用"});
+                }
+                self.set_wanted(true);
+                if self.tailscaled.is_some() {
+                    return json!({"ok": true, "message": "服务已在运行"});
+                }
+                match self.start_runtime() {
+                    Ok(()) => json!({"ok": true, "message": "服务已启动"}),
+                    Err(e) => json!({"ok": false, "message": e}),
+                }
+            }
+            "stop" => {
+                self.set_wanted(false);
+                self.stop_runtime();
+                json!({"ok": true, "message": "服务已停止"})
+            }
+            "enable" => {
+                let _ = fs::remove_file(paths::mod_dir().join("disable"));
+                let _ = fs::remove_file(paths::mod_dir().join("remove"));
+                self.enabled = true;
+                self.set_wanted(true);
+                let res = if self.tailscaled.is_some() { Ok(()) } else { self.start_runtime() };
+                match res {
+                    Ok(()) => json!({"ok": true, "message": "模块已启用并启动"}),
+                    Err(e) => json!({"ok": false, "message": e}),
+                }
+            }
+            "disable" => {
+                let _ = fs::write(paths::mod_dir().join("disable"), b"");
+                self.enabled = false;
+                self.set_wanted(false);
+                self.stop_runtime();
+                self.lifecycle = "disabled".into();
+                self.write_runtime();
+                json!({"ok": true, "message": "模块已禁用"})
+            }
+            "toggle" => {
+                self.enabled = !(paths::mod_dir().join("disable").exists() || paths::mod_dir().join("remove").exists());
+                if self.enabled {
+                    let _ = fs::write(paths::mod_dir().join("disable"), b"");
+                    self.enabled = false;
+                    self.set_wanted(false);
+                    self.stop_runtime();
+                    self.lifecycle = "disabled".into();
+                    self.write_runtime();
+                    json!({"ok": true, "message": "模块已禁用"})
+                } else {
+                    let _ = fs::remove_file(paths::mod_dir().join("disable"));
+                    self.enabled = true;
+                    self.set_wanted(true);
+                    match self.start_runtime() {
+                        Ok(()) => json!({"ok": true, "message": "模块已启用并启动"}),
+                        Err(e) => json!({"ok": false, "message": e}),
+                    }
+                }
+            }
+            "restart" => {
+                let t0 = Instant::now();
+                self.enabled = !(paths::mod_dir().join("disable").exists() || paths::mod_dir().join("remove").exists());
+                match self.restart_runtime() {
+                    Ok(()) => json!({"ok": true, "message": format!("服务已重启（{} ms）", t0.elapsed().as_millis()), "ms": t0.elapsed().as_millis() as u64}),
+                    Err(e) => json!({"ok": false, "message": e}),
+                }
+            }
+            "shutdown" => {
+                self.stop_all_components();
+                self.exit = true;
+                json!({"ok": true, "message": "已停止并退出守护进程"})
+            }
+            "web-ensure" | "web-restart" => {
+                let t0 = Instant::now();
+                let already = health::tcp_listening(self.cfg.web_port());
+                if cmd == "web-restart" || !already {
+                    if cmd == "web-restart" {
+                        self.stop_web();
+                    }
+                    if let Err(e) = self.spawn_web() {
+                        return json!({"ok": false, "message": e, "ms": t0.elapsed().as_millis() as u64});
+                    }
+                }
+                json!({
+                    "ok": true,
+                    "message": "面板已就绪",
+                    "url": self.cfg.web_url(),
+                    "ready": health::tcp_listening(self.cfg.web_port()),
+                    "already": already && cmd != "web-restart",
+                    "ms": t0.elapsed().as_millis() as u64,
+                })
+            }
+            "lan-auto" | "lan-local" | "lan-tailscale" => {
+                let mode = cmd.trim_start_matches("lan-");
+                let previous = self.cfg.lan_mode.clone();
+                if let Err(e) = config::write_lan_override(mode) {
+                    return json!({"ok": false, "message": e});
+                }
+                if let Ok(c) = config::load() {
+                    self.cfg = c;
+                } else {
+                    let _ = config::write_lan_override(&previous);
+                    return json!({"ok": false, "message": "配置校验失败，已恢复原局域网模式"});
+                }
+                if self.tailscaled.is_some() {
+                    self.stop_tailscaled();
+                    if let Err(e) = self.spawn_tailscaled() {
+                        let _ = config::write_lan_override(&previous);
+                        let _ = config::load().map(|c| self.cfg = c);
+                        let _ = self.start_runtime();
+                        return json!({"ok": false, "message": format!("切换局域网模式失败，已恢复原设置：{e}")});
+                    }
+                }
+                log_info(&format!("lan mode set to {mode}"));
+                json!({"ok": true, "message": format!("局域网模式已切换为 {mode}"), "lanMode": mode})
+            }
+            "auto-auth-on" | "auto-auth-off" => {
+                let on = cmd == "auto-auth-on";
+                if let Err(e) = config::save_auto_auth(on) {
+                    return json!({"ok": false, "message": e});
+                }
+                self.cfg.auto_auth = on;
+                if !on {
+                    if self.auth.state == "attempting" {
+                        self.stop_helper();
+                        self.stop_login_child();
+                    }
+                    self.auth.state = "idle".into();
+                    self.auth.helper_started_at = 0;
+                } else {
+                    self.auth.attempts = 0;
+                    self.auth.state = "idle".into();
+                    self.auth.cooldown_until = 0;
+                    self.auth.last_error.clear();
+                }
+                self.save_auth();
+                self.write_runtime();
+                json!({"ok": true, "message": if on { "已开启自动恢复登录" } else { "已关闭自动恢复登录" }})
+            }
+            "auth-retry" => {
+                self.auth.attempts = 0;
+                self.auth.state = "idle".into();
+                self.auth.cooldown_until = 0;
+                self.auth.last_error.clear();
+                self.auth.last_attempt_at = 0;
+                self.save_auth();
+                self.tick();
+                json!({"ok": true, "message": "已触发自动登录重试"})
+            }
+            "auth-open" => match self.open_login_visible() {
+                Ok(v) => v,
+                Err(e) => json!({"ok": false, "message": e}),
+            },
+            "auth-url" => match self.get_auth_url() {
+                Ok(url) => json!({"ok": true, "message": "ok", "url": url}),
+                Err(e) => json!({"ok": false, "message": e}),
+            },
+            "engine-check" => match engine::check() {
+                Ok(v) => json!({"ok": true, "message": "已检查最新引擎版本", "engine": v}),
+                Err(e) => json!({"ok": false, "message": e}),
+            },
+            "engine-prepare" => match engine::prepare() {
+                Ok(v) => json!({"ok": true, "message": "引擎已下载并校验，等待应用", "engine": v}),
+                Err(e) => json!({"ok": false, "message": e}),
+            },
+            "engine-apply" => self.cmd_engine_apply(),
+            "engine-reset" => {
+                self.stop_all_components();
+                match engine::set_current(None) {
+                    Ok(()) => match self.start_runtime() {
+                        Ok(()) => json!({"ok": true, "message": "已恢复内置兼容引擎", "engine": engine::status_json()}),
+                        Err(e) => json!({"ok": false, "message": e}),
+                    },
+                    Err(e) => json!({"ok": false, "message": format!("恢复内置引擎失败：{e}")}),
+                }
+            }
+            "migrate-state" => {
+                match util::migrate_legacy_state_if_needed() {
+                    Some(msg) => json!({"ok": true, "message": msg}),
+                    None => json!({"ok": true, "message": "无需迁移"}),
+                }
+            }
+            other => json!({"ok": false, "message": format!("不支持的命令：{other}")}),
+        }
+    }
+
+    fn handle_conn(&mut self, stream: UnixStream) {
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(3000)));
+        let _ = stream.set_write_timeout(Some(Duration::from_millis(5000)));
+        let mut reader = BufReader::new(match stream.try_clone() {
+            Ok(s) => s,
+            Err(_) => return,
+        });
+        let mut line = String::new();
+        let mut writer = stream;
+        match reader.read_line(&mut line) {
+            Ok(0) | Err(_) => return,
+            Ok(_) => {}
+        }
+        if line.len() > 65536 {
+            let _ = writeln!(writer, "{{\"ok\":false,\"message\":\"request too large\"}}");
+            return;
+        }
+        let value: Value = match serde_json::from_str(line.trim()) {
+            Ok(v) => v,
+            Err(_) => {
+                let _ = writeln!(writer, "{{\"ok\":false,\"message\":\"invalid request\"}}");
+                return;
+            }
+        };
+        let resp = self.dispatch(&value);
+        let _ = writeln!(writer, "{}", resp);
+        let _ = writer.flush();
+    }
+
+    fn check_children(&mut self) {
+        let now = util::now_secs();
+        if let Some(child) = self.tailscaled.as_mut() {
+            match child.try_wait() {
+                Ok(Some(st)) => {
+                    log_error(&format!("tailscaled exited unexpectedly ({st})"));
+                    self.tailscaled = None;
+                    self.tailscaled_pid = 0;
+                    self.lifecycle = "failed".into();
+                    self.next_restart_at = now + self.backoff_secs.max(1);
+                    self.write_runtime();
+                }
+                Ok(None) => {}
+                Err(_) => {}
+            }
+        }
+        if let Some(child) = self.web.as_mut() {
+            if let Ok(Some(_)) = child.try_wait() {
+                self.web = None;
+                self.web_pid = 0;
+            }
+        }
+    }
+
+    fn tick(&mut self) {
+        let now = util::now_secs();
+        if let Ok(c) = config::load() {
+            self.cfg = c;
+        }
+        self.enabled = !(paths::mod_dir().join("disable").exists() || paths::mod_dir().join("remove").exists());
+        if !self.enabled {
+            if self.lifecycle != "disabled" {
+                self.stop_all_components();
+                self.lifecycle = "disabled".into();
+                self.write_runtime();
+            }
+            self.next_health_at = now + 5;
+            return;
+        }
+        if !self.wanted {
+            if self.lifecycle != "stopped" {
+                self.stop_all_components();
+                self.lifecycle = "stopped".into();
+                self.write_runtime();
+            }
+            self.next_health_at = now + 5;
+            return;
+        }
+        // Ensure tailscaled is running with bounded restart backoff.
+        if self.tailscaled.is_none() {
+            if self.next_restart_at == 0 {
+                self.next_restart_at = now;
+            }
+            if now >= self.next_restart_at {
+                self.stop_web();
+                match self.spawn_tailscaled() {
+                    Ok(()) => {
+                        log_info("tailscaled started");
+                        self.lifecycle = "running".into();
+                        self.last_backend = None;
+                        if let Err(e) = self.spawn_web() {
+                            log_info(&format!("web panel start failed: {e}"));
+                        }
+                    }
+                    Err(e) => {
+                        log_error(&e);
+                        self.backoff_secs = (self.backoff_secs * 2).clamp(1, 60);
+                        self.next_restart_at = now + self.backoff_secs;
+                        self.lifecycle = "failed".into();
+                    }
+                }
+                self.write_runtime();
+            }
+        } else {
+            // Reset backoff once the daemon has been healthy for a minute.
+            if now.saturating_sub(self.daemon_started_at) > 60 {
+                self.backoff_secs = 1;
+            }
+        }
+        // Web panel watchdog: recreate when wanted, missing and past its backoff.
+        if self.tailscaled.is_some() && !health::tcp_listening(self.cfg.web_port()) && now >= self.web_backoff_until {
+            if let Err(e) = self.spawn_web() {
+                log_info(&format!("web panel recovery failed: {e}"));
+                self.web_backoff_until = now + 10;
+            } else {
+                self.web_backoff_until = 0;
+            }
+        }
+        let status = if self.tailscaled.is_some() {
+            localapi::status(&paths::socket_file(), 700).ok()
+        } else {
+            None
+        };
+        let backend = status
+            .as_ref()
+            .and_then(|s| s.get("BackendState"))
+            .and_then(Value::as_str)
+            .map(String::from);
+        if self.last_backend.as_deref() != backend.as_deref() {
+            log_info(&format!("backend -> {}", backend.as_deref().unwrap_or("unknown")));
+            self.last_backend = backend.clone();
+        }
+        self.last_status = status;
+        self.check_auth(backend.as_deref());
+        if self.tailscaled.is_some() {
+            self.lifecycle = match backend.as_deref() {
+                Some("Running") => "running".into(),
+                None => "starting".into(),
+                _ => "degraded".into(),
+            };
+        }
+        self.write_runtime();
+        let urgent = matches!(backend.as_deref(), Some("NeedsLogin") | Some("Starting"))
+            || backend.is_none()
+            || self.auth.state == "attempting"
+            || self.tailscaled.is_none();
+        let interval = if urgent { 2 } else { 10 };
+        // Wake up in time for auth cooldown and daemon restart deadlines.
+        let mut next = now + interval;
+        if self.auth.state == "cooldown" && self.auth.cooldown_until > now {
+            next = next.min(self.auth.cooldown_until + 1);
+        }
+        if self.next_restart_at > now {
+            next = next.min(self.next_restart_at);
+        }
+        self.next_health_at = next;
+    }
+
+    fn run_loop(&mut self) {
+        while !self.exit {
+            let now = util::now_secs();
+            let mut deadline = self.next_health_at.max(now + 1);
+            if self.next_restart_at > 0 && self.next_restart_at < deadline {
+                deadline = self.next_restart_at.max(now + 1);
+            }
+            let timeout_ms = ((deadline.saturating_sub(now)) * 1000).clamp(20, 10_000) as i32;
+            let mut fds = [
+                libc::pollfd { fd: self.listener.as_raw_fd(), events: libc::POLLIN, revents: 0 },
+                libc::pollfd { fd: self.sig_r, events: libc::POLLIN, revents: 0 },
+            ];
+            let rc = unsafe { libc::poll(fds.as_mut_ptr(), 2, timeout_ms) };
+            if rc > 0 {
+                if fds[1].revents & libc::POLLIN != 0 {
+                    let mut sig_buf = [0u8; 64];
+                    let mut stop_requested = false;
+                    loop {
+                        let n = unsafe { libc::read(self.sig_r, sig_buf.as_mut_ptr() as *mut libc::c_void, sig_buf.len()) };
+                        if n <= 0 {
+                            break;
+                        }
+                    }
+                    // SIGTERM/SIGINT share the pipe; distinguish by whether the
+                    // daemon was signalled externally is not trivial here, so just
+                    // reap children. External termination is uncommon; ownership
+                    // files allow a later start to clean up.
+                    self.check_children();
+                    let _ = &mut stop_requested;
+                    self.next_health_at = self.next_health_at.min(util::now_secs() + 2);
+                }
+                if fds[0].revents & libc::POLLIN != 0 {
+                    loop {
+                        match self.listener.accept() {
+                            Ok((stream, _)) => self.handle_conn(stream),
+                            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                            Err(_) => break,
+                        }
+                    }
+                }
+            }
+            if self.exit {
+                break;
+            }
+            let now2 = util::now_secs();
+            if now2 >= self.next_health_at || (self.next_restart_at > 0 && now2 >= self.next_restart_at) {
+                self.tick();
+            }
+        }
+        self.stop_all_components();
+        let _ = fs::remove_file(paths::control_sock());
+        let _ = fs::remove_file(paths::nextd_pid_file());
+    }
+}
+
+pub fn run(boot: bool) -> i32 {
+    if paths::ensure_dirs().is_err() {
+        eprintln!("无法创建数据目录");
+        return 1;
+    }
+    // Single instance flock.
+    let lock_path = paths::lock_file();
+    let lock = match OpenOptions::new().create(true).write(true).open(&lock_path) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("open lock: {e}");
+            return 1;
+        }
+    };
+    let locked = unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    if locked != 0 {
+        // Another daemon is already alive.
+        return 0;
+    }
+    escape_self_cgroup();
+    let _ = util::write_private(&paths::nextd_pid_file(), format!("{}\n", std::process::id()).as_bytes());
+
+    let sig_r = setup_signal_pipe();
+    let sock_path = paths::control_sock();
+    let _ = fs::remove_file(&sock_path);
+    let listener = match UnixListener::bind(&sock_path) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("bind control socket: {e}");
+            return 1;
+        }
+    };
+    if let Err(e) = listener.set_nonblocking(true) {
+        eprintln!("set_nonblocking: {e}");
+        return 1;
+    }
+
+    let cfg = config::load().unwrap_or_default();
+    let enabled = !(paths::mod_dir().join("disable").exists() || paths::mod_dir().join("remove").exists());
+    let mut wanted = util::read_trim(&paths::wanted_file()).map(|v| v != "0").unwrap_or(true);
+    if boot {
+        wanted = true;
+    }
+    let daemon_secret = Arc::new(Mutex::new(String::new()));
+    let mut d = Daemon {
+        listener,
+        sig_r,
+        cfg,
+        enabled,
+        wanted,
+        tailscaled: None,
+        tailscaled_pid: 0,
+        daemon_started_at: 0,
+        web: None,
+        web_pid: 0,
+        web_backoff_until: 0,
+        auth: AuthState::load(),
+        login_child: None,
+        auth_url: daemon_secret,
+        last_status: None,
+        last_backend: None,
+        lifecycle: "starting".into(),
+        backoff_secs: 1,
+        next_restart_at: 0,
+        next_health_at: util::now_secs(),
+        exit: false,
+        registered: Some(lock),
+    };
+    if boot && enabled {
+        d.set_wanted(true);
+    } else if boot {
+        d.set_wanted(false);
+    }
+    if d.auth.state == "attempting" {
+        // A previous daemon died mid-attempt; treat as a fresh failure so the
+        // next tick can retry after cooldown instead of hanging in attempting.
+        d.auth.state = "cooldown".into();
+        d.auth.helper_started_at = 0;
+        d.auth.cooldown_until = util::now_secs() + 5;
+    }
+    log_info(&format!(
+        "daemon starting pid={} enabled={} wanted={} version={}",
+        std::process::id(),
+        d.enabled,
+        d.wanted,
+        paths::module_version()
+    ));
+    d.write_runtime();
+    d.tick();
+    if d.enabled && d.wanted && d.tailscaled.is_none() && d.next_restart_at <= util::now_secs() {
+        // tick already attempted; if it failed, next_restart_at is in the future.
+    }
+    d.run_loop();
+    log_info("daemon stopped");
+    0
+}
+
+pub fn cli_boot() -> i32 {
+    if paths::mod_dir().join("disable").exists() || paths::mod_dir().join("remove").exists() {
+        return 0;
+    }
+    if UnixStream::connect(paths::control_sock()).is_ok() {
+        // Already running; ask for a start so boot always brings the service up.
+        let _ = send_cmd("start", 20_000);
+        return 0;
+    }
+    let _ = spawn_daemon(true);
+    match wait_control(3000) {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("{e}");
+            1
+        }
+    }
+}
+
+fn spawn_daemon(boot: bool) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mut cmd = Command::new(exe);
+    cmd.arg("daemon");
+    if boot {
+        cmd.arg("--boot");
+    }
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+    cmd.spawn().map_err(|e| format!("启动守护进程失败：{e}"))?;
+    Ok(())
+}
+
+fn wait_control(timeout_ms: u64) -> Result<(), String> {
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+    loop {
+        if UnixStream::connect(paths::control_sock()).is_ok() {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err("守护进程未在预期时间内就绪".into());
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn ensure_daemon() -> Result<(), String> {
+    if UnixStream::connect(paths::control_sock()).is_ok() {
+        return Ok(());
+    }
+    let _ = fs::remove_file(paths::control_sock());
+    spawn_daemon(false)?;
+    wait_control(3000)
+}
+
+pub fn send_cmd(cmd: &str, timeout_ms: u64) -> Result<Value, String> {
+    let mut stream = UnixStream::connect(paths::control_sock()).map_err(|e| format!("连接守护进程失败：{e}"))?;
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(timeout_ms)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(1000)));
+    let req = json!({"cmd": cmd}).to_string();
+    stream.write_all(format!("{req}\n").as_bytes()).map_err(|e| e.to_string())?;
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    let n = reader.read_line(&mut line).map_err(|e| format!("等待守护进程响应失败：{e}"))?;
+    if n == 0 {
+        return Err("守护进程没有响应".into());
+    }
+    serde_json::from_str(line.trim()).map_err(|e| format!("响应格式错误：{e}"))
+}
+
+pub fn cli_command(cmd: &str, extra: Option<&str>) -> i32 {
+    let (timeout, structured) = match cmd {
+        "engine-prepare" => (240_000, true),
+        "engine-apply" | "engine-reset" => (70_000, true),
+        "engine-check" => (45_000, true),
+        "restart" | "start" | "stop" | "enable" | "disable" | "toggle" | "lan-auto" | "lan-local" | "lan-tailscale" => (40_000, false),
+        "web-ensure" | "web-restart" => (15_000, true),
+        "auth-url" => (15_000, true),
+        "auth-open" | "auth-retry" | "auto-auth-on" | "auto-auth-off" | "migrate-state" | "shutdown" | "ping" => (20_000, false),
+        _ => {
+            eprintln!("未知命令：{cmd}");
+            return 2;
+        }
+    };
+    if let Err(e) = ensure_daemon() {
+        eprintln!("{e}");
+        return 1;
+    }
+    let _ = extra;
+    match send_cmd(cmd, timeout) {
+        Ok(resp) => {
+            let ok = resp.get("ok").and_then(Value::as_bool).unwrap_or(false);
+            if structured && ok {
+                if let Some(engine) = resp.get("engine") {
+                    println!("{}", engine);
+                } else {
+                    println!("{}", resp);
+                }
+                return 0;
+            }
+            let message = resp.get("message").and_then(Value::as_str).unwrap_or("").to_string();
+            if ok {
+                println!("{message}");
+                0
+            } else {
+                eprintln!("{message}");
+                1
+            }
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            1
+        }
+    }
+}

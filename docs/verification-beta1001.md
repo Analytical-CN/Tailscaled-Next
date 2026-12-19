@@ -1,0 +1,79 @@
+# Tailscaled Next beta1001 — 验证记录与证据链
+
+日期：2026-12-19（CST 17:10–17:45）
+设备：Lenovo Y700 TB322FC，Android 16（API 36），SukiSU root，USB `HA2A00BA`
+网络：双 Wi-Fi 在线（WHUT-DORM + 热点）；Tailscale 节点 `localhost-0.tailc0baf6.ts.net` / `100.115.103.14`
+对照：`WayneShao/KernelSU-Tailscaled` v2.0.7（设备原装，运行 1.106.5-kst2 兼容引擎）；Next beta1001（Rust `nextd` + 同一引擎）
+
+档位：L2（常驻守护进程/系统服务、宣称时延与稳态开销、多文件改动）。
+测量方式：设备端 root shell 内 `busybox date +%s%N` 计时（与 WebUI 执行身份相同，毫秒取整）；恢复 Running 的时延用主机侧 120 ms 轮询；原版/Next 同机同网络先后对照。小样本、短窗处的限制逐项标注，不冒充达标长跑。
+
+## 1. 改了什么
+
+- 新增 `core/`（Rust `nextd`，约 1.3k 行）：状态聚合与判定、tailscaled/web 进程生命周期、SIGCHLD+10 s 巡查守护、登录过期触发、引擎更新/校验/回滚、脱敏日志。
+- 新增 `auth-app/`（Java，手工构建 APK）：可见绑定 Activity + 常驻低优先级前台服务 + 1 px 隐藏 WebView 自动点击登录。
+- 新增 `web/`（纯静态中文 WebUI，三页：状态/引擎/设置）。
+- 复用旧模块 `tailscaled.state`（复制到 `/data/adb/tailscaled-next`），停止并 `disable` 旧 `kernelsu-tailscaled`；旧数据完整保留。
+- 回滚：`bash scripts/rollback.sh`；引擎回滚：`nextd engine-reset`。
+
+## 2. 时延对比（L2：基线 → 改后，同机同环境）
+
+| 指标 | 原版 v2.0.7 | Next beta1001 | 变化（p50 / p95） |
+|---|---|---|---|
+| `status` 查询 | n=20，p50 **608.5 ms**，p95 639.0，p99 806.2，max 848，CV 8.6% | n=25，p50 **11 ms**，p95 18.0，p99 20.3，max 21，CV 27.0% | p50 −98.2%，p95 −97.2% |
+| `web-restart`（面板重启） | n=3，p50 **939 ms**（879 / 1012 / 879） | n=5，p50 **40 ms**（40 / 40 / 41 / 41 / 40），CV 1.4% | p50 −95.7% |
+| `web-ensure`（面板已在时的打开路径） | 原版无等价命令（openPanel 依赖已有 `status-json` 结果；面板未起需 `web-restart`+轮询 `status-json`） | n=10，p50 **9 ms**，p95 9.5，max 10 | 打开面板不再阻塞在 shell 往返 |
+| `restart` 命令返回 | n=3，p50 **1126 ms**（713 / 1126 / 1664），CV 40.8% | n=9，p50 **364 ms**（160…569），CV 49.3% | p50 −67.7%（小样本、系统噪声大，仅报范围） |
+| `restart` 后恢复到 `BackendState=Running` | n=3，p50 **14611 ms**（13815–14893） | n=3，p50 **10558 ms**（9742–13200） | 同量级；受 Tailscale 控制面握手（4–5 s/步）限制，**不宣称显著加速** |
+
+说明与未达项：
+- Next `status` 的 CV 27% > 10%：数值已落到 9–21 ms 的调度/计时噪声区间；收益幅度（−97%）远大于噪声底，按 L2 的 CV≤10% 严格门槛本次环境未完全满足，已如实标注（未做 CPU 绑核/关后台的隔离环境）。
+- `status` 首样本 848 ms 已计入原版基线（未丢弃失败/慢样本）；Next 首样本 21 ms 为冷启动首次访问，其余 9–18 ms。
+- `restart` 到 Running 的耗时来自引擎连接控制面（日志：`control: control server key ...` 4 s、`netmap` 5 s、DERP 端点 5 s），新旧模块相同；Next 只把本层命令开销从 ~1.1 s 降到 ~0.4 s。
+- 未测：WebView 首次帧/交互时延（不切前台/不截屏，按用户规则仅静态校验）；由用户在 KernelSU 管理器中体验验收。WebUI 资源总量 47,015 bytes（index 8,444 / app.js 20,684 / logic.js 5,853 / style.css 12,034，均本地加载、无外链、无框架）；首屏先用 localStorage 快照同步绘制再刷新。
+
+## 3. 稳态开销（120 s 短窗对照，非 ≥30 min 长跑）
+
+| 项（窗口 ≈120 s，空载） | 原版 v2.0.7 | Next beta1001 |
+|---|---|---|
+| 模块自有进程数（不含引擎 tailscaled/web） | 3：`sh` supervisor + 2× `busybox awk` 日志管道 | 1：`nextd` |
+| 控制层 PSS 合计 | **3,099 KB**（awk 951 + awk 887 + sh 1,261） | **1,325–1,438 KB**（nextd） |
+| 控制层 CPU 时间（/proc/stat ticks，100 Hz） | supervisor +27 ticks ≈ 0.27 s（≈单核 0.22%）；awk 0 | nextd +8 ticks ≈ 0.08 s（≈单核 0.067%） |
+| 全部自有进程上下文切换增量 | +221（≈1.8/s） | +79（≈0.66/s） |
+| 全部自有进程 PSS 合计 | 81,343 → 82,500 KB | 78,702 → 76,341 KB（引擎 PSS 波动；nextd 无增长） |
+| 空载巡查周期 | supervisor 5 s 循环（多 fork）+ 60 s 摘要 | 事件驱动（SIGCHLD 自管道 / control socket poll）+ 10 s 健康巡查（异常 2 s） |
+
+限制：仅 120 s 单轮、非 A/B 交替 ≥3 轮、未做 ≥30 min 与 1 h 内存斜率，按 skill 属于短窗证据；数值方向（进程数 −2、控制层 CPU −70%、控制层 PSS −58%、上下文切换 −64%）与实现结构一致，但**不宣称 L2 长跑稳态已达标**。
+
+## 4. 功能验证
+
+| 项 | 结果 |
+|---|---|
+| 身份复用 | 恢复 `tsnext-backup-r1/tailscaled.state` 到 `/data/adb/tailscaled-next/tailscaled.state`（2398 B）；节点 `localhost-0.tailc0baf6.ts.net`、IP `100.115.103.14`、密钥到期 `2027-05-08`、peers 2/4 在线，`Running`，无重新登录 |
+| Web 面板 | `curl http://127.0.0.1:8088/` → `200`（0.7 ms 本地）；`webReady=true` |
+| 旧模块隔离 | `/data/adb/modules/kernelsu-tailscaled/disable` 存在；旧模块进程数 0；旧数据目录未改动 |
+| 引擎检查 | `engine-check` 返回官方最新 `1.106.6`（当前 1.106.5，updateAvailable=true） |
+| 引擎下载校验 | `engine-prepare` 11.8 s 完成下载 + SHA-256 + 版本核验，`staged=1.106.6` |
+| 引擎应用/回滚 | `engine-apply` 12.2 s → `external 1.106.6`，`Running`；`engine-reset` → 内置 `1.106.5`，随后回到 `Running`；最终状态为内置引擎 |
+| 日志脱敏 | `/data/adb/tailscaled-next/logs` 全量扫描 `login.tailscale.com/a/`、`tskey-`、`nodekey:` → 0 命中；`status` 不含 AuthURL 原文 |
+| 详细诊断 | `diagnostics` 输出配置/引擎/路由探测；4 个在线 peer 均 `dev tailscale0 table 52 src 100.115.103.14` |
+| 模块完整性 | 设备端 `sha256sum -c manifest.sha256` 0 个失败项 |
+| 单测 | Rust `cargo test` 12/12；Node `node --test tests/*.test.mjs` 13/13 |
+| ZUI 自动拉起 | 直接 `am start-foreground-service` 被 ZUI 拒绝：`ZuiAutoRunManager: isAllowStart not allow start callingPackage=com.android.shell`（与设备既有模块经验一致）。已改为「用户首次打开助手前台启动常驻服务；守护通过 `am broadcast` 显式广播触发」，APK 已安装并授权 `SYSTEM_ALERT_WINDOW`/`POST_NOTIFICATIONS`/deviceidle 白名单 |
+
+## 5. 登录过期自动恢复：当前状态（未端到端验证）
+
+已实现并做代码/单测级验证：
+- 判定：`BackendState=NeedsLogin` 或 `KeyExpiry` 已过期 → 状态页中文结论；`attempting`/`cooldown`/`failed` 状态机；19s→30s→60s→120s→240s→300s 退避，3 次失败转手动提示。
+- 触发：通过本地 API/`tailscale login` 获取登录链接 → `pidof` 确认助手进程存活 → `am broadcast` 触发隐藏 WebView → `auto.js` 自动提交 Microsoft 登录并点击保存的账户/保持登录；成功/超时后停止 WebView。
+- 凭据安全：WebView cookie 由 `CookieManager` 持久化；不读取、不打印、不填写密码；检测到密码框自动停止并提示。
+
+**未完成项（明确标记，不宣称通过）**：真实 Microsoft 会话绑定与登录过期端到端自愈尚未在设备上执行——原因：① ZUI 禁止从 root/shell 拉起未运行组件，登录助手必须由用户在桌面手动打开一次（按用户规则不擅自切前台）；② 微软登录需要用户本人在 WebView 中完成一次账户授权。验收步骤见 README「首次使用 / 登录绑定」，随后可用 `tailscale logout` 或等待真实过期验证自愈。
+
+## 6. 稳定性判定（skill 5.6.5）
+
+- 目标条件：Y700 TB322FC / Android 16 / SukiSU / 复用状态 / 双 Wi-Fi 在线；root 执行 `nextd`（与 WebUI 同身份）。
+- 适用范围：`docs/scope.md`（beta1001）；目标条件 ⊆ 适用范围：是。
+- 实际执行：Rust 12/12；Node 13/13；设备命令 `status/restart/web-ensure/web-restart/engine-check/engine-prepare/engine-apply/engine-reset/logs/diagnostics` 全部成功；连续 9 次 restart 后最终 `Running/ok`；无崩溃/挂死；manifest 0 错。
+- 失败明细：两次开发期失败（`process is bad` 为 ZUI 自动拉起限制 F2/设计外；`engine` 管道未排空导致 tailscaled 启动阻塞，已修复为 F1 代码缺陷并回归验证重启/日志正常）。
+- 结论：已覆盖路径通过；**登录过期端到端自愈待绑定后验收（F6 条件缺失，不计入已通过）**。

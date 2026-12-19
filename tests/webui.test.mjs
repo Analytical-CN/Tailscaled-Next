@@ -1,0 +1,103 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const logic = await import(path.join(ROOT, "web/assets/logic.js"));
+const appJs = fs.readFileSync(path.join(ROOT, "web/assets/app.js"), "utf8");
+const indexHtml = fs.readFileSync(path.join(ROOT, "web/index.html"), "utf8");
+const css = fs.readFileSync(path.join(ROOT, "web/assets/style.css"), "utf8");
+
+test("command whitelist is fixed and rooted at nextd", () => {
+  const expected = [
+    "status", "restart", "start", "stop", "enable", "disable",
+    "web-ensure", "web-restart", "auth-open", "auth-url", "auth-retry",
+    "auto-auth-on", "auto-auth-off", "lan-auto", "lan-local", "lan-tailscale",
+    "engine-status", "engine-check", "engine-prepare", "engine-apply", "engine-reset",
+    "diagnostics", "logs",
+  ];
+  assert.deepEqual(Object.keys(logic.COMMANDS).sort(), expected.sort());
+  for (const value of Object.values(logic.COMMANDS)) {
+    assert.ok(value.startsWith(logic.NEXTD + " "), value);
+  }
+});
+
+test("every COMMANDS key used by app.js exists", () => {
+  const used = [...appJs.matchAll(/COMMANDS(?:\.([a-z-]+)|\[\s*"([a-z-]+)"\s*\])/g)]
+    .map((m) => m[1] || m[2]);
+  const dynamic = new Set(["command", "action"]);
+  for (const key of used) {
+    if (dynamic.has(key)) continue;
+    assert.ok(Object.hasOwn(logic.COMMANDS, key), `unknown command ${key}`);
+  }
+  for (const key of ["command", "action"]) {
+    assert.ok(Object.hasOwn(logic.COMMANDS, key) === false);
+  }
+});
+
+test("verdict tone and primary action mapping", () => {
+  assert.equal(logic.toneForVerdict("ok"), "ok");
+  assert.equal(logic.toneForVerdict("stopped"), "idle");
+  assert.equal(logic.toneForVerdict("needs-login"), "warn");
+  assert.equal(logic.toneForVerdict("daemon-down"), "bad");
+  assert.equal(logic.toneForVerdict("starting"), "accent");
+  assert.equal(logic.primaryAction({ verdict: "disabled" }).id, "enable");
+  assert.equal(logic.primaryAction({ verdict: "stopped" }).id, "start");
+  assert.equal(logic.primaryAction({ verdict: "ok" }).id, "open-panel");
+  assert.equal(logic.primaryAction({ verdict: "needs-login", hint: "login" }).id, "auth-open");
+  assert.equal(logic.primaryAction({ verdict: "daemon-down" }).id, "restart");
+});
+
+test("secondary actions stay context aware", () => {
+  const ok = logic.secondaryActions({ verdict: "ok" });
+  assert.deepEqual(ok.map((a) => a.id), ["restart"]);
+  const login = logic.secondaryActions({ verdict: "needs-login", hint: "login" });
+  assert.ok(login.some((a) => a.id === "open-panel"));
+  assert.deepEqual(logic.secondaryActions({ verdict: "disabled" }).map((a) => a.id), ["open-panel"]);
+  assert.equal(logic.secondaryActions({ verdict: "starting" })[0].id, "restart");
+});
+
+test("auth summary reflects helper and daemon states", () => {
+  assert.equal(logic.authSummary({ auth: { enabled: false } }).tone, "idle");
+  assert.equal(logic.authSummary({ auth: { enabled: true, helperInstalled: false } }).tone, "bad");
+  assert.equal(logic.authSummary({ auth: { enabled: true, helperInstalled: true, state: "attempting" } }).tone, "warn");
+  assert.equal(logic.authSummary({ auth: { enabled: true, helperInstalled: true, state: "failed" } }).tone, "bad");
+  assert.equal(logic.authSummary({ auth: { enabled: true, helperInstalled: true, state: "idle", lastSuccessAt: 12 } }).tone, "ok");
+});
+
+test("status parsing validates schema", () => {
+  assert.equal(logic.parseStatus(null), null);
+  assert.equal(logic.parseStatus({ schemaVersion: 2, verdict: "ok", title: "x" }), null);
+  assert.equal(logic.parseStatus({ schemaVersion: 3, verdict: "ok", title: "运行正常" }).verdict, "ok");
+});
+
+test("expiry and LAN labels", () => {
+  assert.equal(logic.expiryText({ keyExpiryDays: 139 }), "剩余 139 天");
+  assert.equal(logic.expiryText({ keyExpiryDays: 0 }), "今天到期");
+  assert.equal(logic.expiryText({ keyExpiryDays: -2 }), "已过期 2 天");
+  assert.equal(logic.lanLabel("local"), "本地优先");
+  assert.equal(logic.lanLabel("whatever"), "自动");
+  assert.match(logic.lanDescription("tailscale"), /Tailscale/);
+});
+
+test("webui is offline, self-contained, and theme-aware", () => {
+  assert.match(indexHtml, /<meta name="color-scheme" content="light dark">/);
+  assert.match(indexHtml, /<meta name="viewport"[^>]*viewport-fit=cover/);
+  assert.doesNotMatch(indexHtml, /https?:\/\/[^"']+\.(js|css)/);
+  assert.match(css, /prefers-color-scheme: dark/);
+  assert.match(css, /prefers-reduced-motion: reduce/);
+  assert.match(css, /safe-area-inset-bottom/);
+  assert.doesNotMatch(css, /backdrop-filter|filter:\s*blur/);
+  assert.match(appJs, /visibilitychange/);
+  assert.match(appJs, /localStorage\.setItem/);
+  assert.match(appJs, /ksu\.exec/);
+});
+
+test("webui source files stay small for quick first paint", () => {
+  for (const file of ["web/index.html", "web/assets/app.js", "web/assets/logic.js", "web/assets/style.css"]) {
+    const size = fs.statSync(path.join(ROOT, file)).size;
+    assert.ok(size < 60_000, `${file} is ${size} bytes`);
+  }
+});

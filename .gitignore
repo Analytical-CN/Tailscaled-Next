@@ -1,0 +1,14 @@
+# build outputs / local toolchain state
+build/
+core/target/
+webroot/
+auth-app/build/
+webroot-assets/auth.apk
+*.zip
+
+# never commit captured tokens, state or credentials
+temp/
+*.state
+
+# 上游引擎二进制不纳入源码仓库（由 scripts/build.sh 校验后使用）
+vendor/

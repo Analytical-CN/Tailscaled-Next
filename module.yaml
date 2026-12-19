@@ -1,0 +1,18 @@
+schemaVersion: 1
+id: tailscaled-next
+name: Tailscaled Next
+summary: Tailscale for rooted Android without the VPN slot, with a Rust core, instant WebUI, and silent login recovery.
+description: README.md
+license: BSD-3-Clause
+tags: [network, vpn, tailscale]
+metamodule: false
+authors:
+  - name: Analytical_CN
+  - name: WayneShao
+    url: https://github.com/WayneShao/KernelSU-Tailscaled
+  - name: ryukora
+    url: https://github.com/ryukora
+compatibility:
+  architectures: [arm64-v8a]
+release:
+  assetPattern: "Tailscaled-Next-v*.zip"

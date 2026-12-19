@@ -1,0 +1,579 @@
+import {
+  COMMANDS,
+  authSummary,
+  engineSourceLabel,
+  expiryText,
+  formatTime,
+  iconForVerdict,
+  lanDescription,
+  lanLabel,
+  parseStatus,
+  primaryAction,
+  secondaryActions,
+  toneForVerdict,
+} from "./logic.js";
+
+const $ = (id) => document.getElementById(id);
+const SNAP_KEY = "tsnext.snapshot.v1";
+const SNAP_MAX_AGE = 24 * 3600 * 1000;
+
+let status = null;
+let engine = null;
+let activeTab = "status";
+let busy = false;
+let busyLabel = "";
+let notice = null;
+let refreshTimer = null;
+let lanDraft = "auto";
+let outputMode = null;
+let seq = 0;
+
+const ICONS = {
+  check: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M8.2 12.3l2.5 2.5 5-5.2"/></svg>',
+  warn: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5l9.2 16H2.8l9.2-16z"/><path d="M12 9.5v4.5M12 17h.01"/></svg>',
+  alert: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.5h.01"/></svg>',
+  sync: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 10-2.3 6.3"/><path d="M20 4v7h-7"/></svg>',
+  pause: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M10 9v6M14 9v6"/></svg>',
+};
+
+function ksuExec(command) {
+  return new Promise((resolve, reject) => {
+    if (!window.ksu || typeof window.ksu.exec !== "function") {
+      reject(new Error("未检测到 KernelSU WebUI 桥接，请在 KernelSU 管理器中打开"));
+      return;
+    }
+    const name = `__next_cb_${Date.now()}_${seq++}`;
+    window[name] = (errno, stdout, stderr) => {
+      try { delete window[name]; } catch (_) {}
+      resolve({ errno: Number(errno) || 0, stdout: String(stdout ?? ""), stderr: String(stderr ?? "") });
+    };
+    try {
+      window.ksu.exec(command, "{}", name);
+    } catch (e) {
+      try { delete window[name]; } catch (_) {}
+      reject(e);
+    }
+  });
+}
+
+async function run(command, timeoutMs) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = window.setTimeout(() => reject(new Error("操作超时，请稍后重试")), timeoutMs);
+  });
+  try {
+    const result = await Promise.race([ksuExec(command), timeout]);
+    if (result.errno !== 0) {
+      const message = (result.stderr || result.stdout || `命令失败（${result.errno}）`).trim();
+      throw new Error(message);
+    }
+    return result.stdout;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+function setNotice(text, isError = false) {
+  notice = text ? { text, isError } : null;
+  const el = $("notice");
+  if (!notice) {
+    el.hidden = true;
+    el.textContent = "";
+    return;
+  }
+  el.hidden = false;
+  el.textContent = notice.text;
+  el.className = isError ? "notice error" : "notice";
+}
+
+function saveSnapshot(value) {
+  try {
+    window.localStorage.setItem(SNAP_KEY, JSON.stringify({ at: Date.now(), value }));
+  } catch (_) {}
+}
+
+function loadSnapshot() {
+  try {
+    const raw = window.localStorage.getItem(SNAP_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || Date.now() - parsed.at > SNAP_MAX_AGE) return null;
+    return parseStatus(parsed.value);
+  } catch (_) {
+    return null;
+  }
+}
+
+function clearChildren(el) {
+  while (el.firstChild) el.removeChild(el.firstChild);
+}
+
+function makeButton(label, id, kind = "", extraClass = "") {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = ["btn", kind, extraClass].filter(Boolean).join(" ");
+  b.dataset.act = id;
+  b.textContent = busyLabel && busy && id !== "refresh" ? busyLabel : label;
+  if (busy && id !== "refresh") b.disabled = true;
+  return b;
+}
+
+function makeChip(text, tone = "") {
+  const span = document.createElement("span");
+  span.className = ["chip", tone].filter(Boolean).join(" ");
+  span.textContent = text;
+  return span;
+}
+
+function renderHero() {
+  const hero = $("hero");
+  const icon = $("hero-icon");
+  if (!status) {
+    hero.dataset.tone = "idle";
+    $("hero-title").textContent = "正在读取状态…";
+    $("hero-detail").textContent = "请稍候";
+    $("hero-chips").replaceChildren();
+    $("hero-actions").replaceChildren();
+    return;
+  }
+  const tone = toneForVerdict(status.verdict);
+  hero.dataset.tone = tone;
+  const iconKey = busy ? "sync" : iconForVerdict(status.verdict);
+  icon.innerHTML = ICONS[iconKey] || ICONS.pause;
+  $("hero-title").textContent = busy && busyLabel ? busyLabel : status.title;
+  $("hero-detail").textContent = status.detail || "";
+
+  const chips = $("hero-chips");
+  clearChildren(chips);
+  if (status.hostname) chips.appendChild(makeChip(status.hostname));
+  if (status.backendState === "Running" && typeof status.peersOnline === "number") {
+    chips.appendChild(makeChip(`在线节点 ${status.peersOnline}/${status.peersTotal ?? 0}`, status.peersOnline > 0 ? "ok" : "warn"));
+  }
+  if (status.mode) chips.appendChild(makeChip(status.mode === "native" ? "原生模式" : "用户空间模式"));
+  chips.hidden = chips.childElementCount === 0;
+
+  const actions = $("hero-actions");
+  clearChildren(actions);
+  const primary = primaryAction(status);
+  actions.appendChild(makeButton(primary.label, primary.id, "primary"));
+  for (const item of secondaryActions(status)) {
+    actions.appendChild(makeButton(item.label, item.id));
+  }
+}
+
+function renderStatusPage() {
+  renderHero();
+  const ipCard = $("ip-card");
+  if (status && status.ipv4) {
+    ipCard.hidden = false;
+    $("ip-text").textContent = status.ipv4;
+    $("copy-ip").disabled = busy;
+  } else {
+    ipCard.hidden = true;
+  }
+
+  // Auto login card
+  const auth = status?.auth || {};
+  const summary = authSummary(status);
+  const badge = $("auth-badge");
+  badge.textContent = summary.text;
+  badge.className = `pill ${summary.tone}`;
+  const authLine = $("auth-line");
+  if (!auth.helperInstalled) {
+    authLine.textContent = "未检测到登录助手 APK。请重新安装模块以启用登录过期自动恢复。";
+  } else if (auth.state === "attempting") {
+    authLine.textContent = "正在后台使用登录助手中保存的会话重新连接 Tailscale…";
+  } else if (auth.state === "failed" && auth.lastError) {
+    authLine.textContent = `自动恢复未成功：${auth.lastError}`;
+  } else if (auth.lastSuccessAt) {
+    authLine.textContent = `上次自动恢复成功：${formatTime(auth.lastSuccessAt)}。登录过期时会自动静默重连。`;
+  } else {
+    authLine.textContent = "登录过期时自动使用登录助手中保存的 Microsoft 会话静默重连。首次使用请打开“Tailscaled Next 登录助手”应用完成一次 Microsoft 登录（之后保持后台就绪即可）。";
+  }
+  const authActions = $("auth-actions");
+  clearChildren(authActions);
+  if (auth.helperInstalled) {
+    authActions.appendChild(makeButton("打开登录助手", "auth-open", "primary"));
+    if (auth.state === "failed" || auth.state === "cooldown") {
+      authActions.appendChild(makeButton("立即重试自动恢复", "auth-retry"));
+    }
+    authActions.appendChild(makeButton("在浏览器打开登录页", "open-auth-url"));
+  } else {
+    authActions.appendChild(makeButton("在浏览器打开登录页", "open-auth-url"));
+  }
+
+  // Facts
+  $("f-hostname").textContent = status?.hostname || "—";
+  $("f-tailnet").textContent = status?.tailnet || "—";
+  $("f-peers").textContent = status ? `${status.peersOnline ?? 0} / ${status.peersTotal ?? 0}` : "—";
+  const exp = expiryText(status);
+  $("f-expiry").textContent = status?.keyExpiry ? `${exp}（${status.keyExpiry.slice(0, 10)}）` : exp;
+  $("f-lan").textContent = lanLabel(status?.lanMode);
+  $("f-engine").textContent = status?.engine?.current || "—";
+
+  $("version").textContent = status?.moduleVersion || "beta1001";
+  $("about-version").textContent = status?.moduleVersion || "beta1001";
+}
+
+function renderEnginePage() {
+  const e = engine || status?.engine || {};
+  engine = e;
+  const source = engineSourceLabel({ engine: e });
+  const sourceBadge = $("engine-source");
+  sourceBadge.textContent = source.text;
+  sourceBadge.className = `pill ${source.tone}`;
+  $("engine-current").textContent = e.current || "—";
+  $("engine-bundled").textContent = e.bundled || "—";
+  $("engine-latest").textContent = e.latest || "尚未检查";
+  $("engine-staged").textContent = e.staged || "无";
+  $("step-check").textContent = e.latest ? `已检查：${e.latest}` : "未检查";
+  $("step-check").className = `step-state ${e.latest ? "ok" : ""}`;
+  $("step-prepare").textContent = e.staged ? `已校验：${e.staged}` : "未下载";
+  $("step-prepare").className = `step-state ${e.staged ? "ok" : ""}`;
+  const applied = e.staged && e.current === e.staged;
+  $("step-apply").textContent = applied ? "已应用" : e.staged ? "等待应用" : "未应用";
+  $("step-apply").className = `step-state ${applied ? "ok" : e.staged ? "warn" : ""}`;
+
+  const actions = $("engine-actions");
+  clearChildren(actions);
+  actions.appendChild(makeButton("检查更新", "engine-check"));
+  const canPrepare = Boolean(e.latest) && (e.updateAvailable || !e.staged || e.staged === e.latest);
+  const prepareBtn = makeButton("下载并校验", "engine-prepare");
+  if (!canPrepare) prepareBtn.disabled = true;
+  actions.appendChild(prepareBtn);
+  const applyBtn = makeButton("应用并重启", "engine-apply", "primary");
+  if (!e.staged) applyBtn.disabled = true;
+  actions.appendChild(applyBtn);
+  if (e.source === "external") {
+    actions.appendChild(makeButton("恢复内置引擎", "engine-reset", "danger"));
+  }
+}
+
+function renderSettingsPage() {
+  const lan = status?.lanMode || "auto";
+  if (lanDraft !== "auto" && lanDraft !== "local" && lanDraft !== "tailscale") lanDraft = lan;
+  document.querySelectorAll("#lan-options button").forEach((btn) => {
+    const selected = btn.dataset.lan === lanDraft;
+    btn.setAttribute("aria-checked", String(selected));
+    btn.disabled = busy || status?.mode === "userspace" || !status;
+  });
+  $("lan-desc").textContent = lanDescription(lanDraft);
+  const lanApply = $("lan-apply");
+  lanApply.disabled = busy || !status || status.mode === "userspace" || lanDraft === lan;
+  lanApply.textContent = busy ? busyLabel || "处理中…" : lanDraft === lan ? "当前已应用" : `应用：${lanLabel(lanDraft)}`;
+
+  const auto = $("auto-auth");
+  const on = status?.auth?.enabled !== false;
+  auto.setAttribute("aria-checked", String(on));
+  auto.disabled = busy || !status;
+  auto.setAttribute("aria-label", on ? "关闭自动恢复登录" : "开启自动恢复登录");
+
+  const settingsAuth = $("settings-auth-actions");
+  clearChildren(settingsAuth);
+  settingsAuth.appendChild(makeButton("打开登录助手（绑定会话）", "auth-open"));
+  settingsAuth.appendChild(makeButton("立即重试自动恢复", "auth-retry"));
+
+  const service = $("service-actions");
+  clearChildren(service);
+  if (!status) return;
+  if (status.enabled) {
+    service.appendChild(makeButton("重启服务", "restart"));
+    service.appendChild(makeButton("停止服务", "stop"));
+    service.appendChild(makeButton("禁用模块", "disable", "danger"));
+  } else {
+    service.appendChild(makeButton("启用模块", "enable", "primary"));
+  }
+}
+
+function renderAll() {
+  renderStatusPage();
+  renderEnginePage();
+  renderSettingsPage();
+  const refresh = $("refresh");
+  refresh.disabled = busy;
+  refresh.classList.toggle("spinning", busy);
+}
+
+function setTab(tab) {
+  activeTab = tab;
+  document.querySelectorAll(".page").forEach((el) => {
+    el.hidden = el.id !== `page-${tab}`;
+  });
+  document.querySelectorAll(".tab").forEach((el) => {
+    const active = el.dataset.tab === tab;
+    el.classList.toggle("active", active);
+    if (active) el.setAttribute("aria-current", "page");
+    else el.removeAttribute("aria-current");
+  });
+}
+
+function applyStatus(next) {
+  const parsed = parseStatus(next);
+  if (!parsed) return;
+  status = parsed;
+  engine = parsed.engine || engine;
+  if (!busy) lanDraft = status.lanMode || "auto";
+  saveSnapshot(status);
+  renderAll();
+}
+
+async function loadStatus(explicit = false, quiet = false) {
+  if (busy && !quiet) return;
+  if (explicit) $("refresh").classList.add("spinning");
+  try {
+    const raw = await run(COMMANDS.status, 6000);
+    applyStatus(JSON.parse(raw));
+    if (explicit) setNotice(null);
+  } catch (error) {
+    if (!quiet || !status) {
+      setNotice(`读取状态失败：${error.message || error}`, true);
+      if (status) {
+        $("hero-detail").textContent = "读取状态失败，显示的是上次缓存信息";
+      }
+    }
+  } finally {
+    $("refresh").classList.remove("spinning");
+    $("refresh").disabled = false;
+  }
+}
+
+function parseStructured(raw) {
+  try {
+    const obj = JSON.parse(raw);
+    return obj && typeof obj === "object" ? obj : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+async function actionOpenPanel() {
+  const raw = await run(COMMANDS["web-ensure"], 10000);
+  const data = parseStructured(raw);
+  if (data && data.ok && data.url) {
+    window.location.href = data.url;
+    return;
+  }
+  if (status?.webUrl) {
+    window.location.href = status.webUrl;
+    return;
+  }
+  throw new Error("面板地址不可用");
+}
+
+async function actionAuthOpen() {
+  try {
+    const out = await run(COMMANDS["auth-open"], 12000);
+    setNotice(out.trim() || "已打开登录助手，请在弹出的窗口中完成一次 Microsoft 登录");
+  } catch (error) {
+    setNotice(`无法打开登录助手：${error.message || error}。可尝试“在浏览器打开登录页”。`, true);
+  }
+}
+
+async function actionOpenAuthUrl() {
+  const raw = await run(COMMANDS["auth-url"], 12000);
+  const data = parseStructured(raw);
+  if (data && data.ok && data.url) {
+    window.location.href = data.url;
+    return;
+  }
+  throw new Error((data && data.message) || "无法获取登录链接");
+}
+
+async function handleAction(action) {
+  if (action === "refresh") {
+    await loadStatus(true);
+    return;
+  }
+  if (busy) return;
+  if (action === "disable" && !window.confirm("禁用 Tailscaled Next 会立即停止 Tailscale 服务，确定继续？")) return;
+  if (action === "engine-apply" && !window.confirm("应用新引擎会重启 Tailscale 服务，失败会自动回滚。继续？")) return;
+  if (action === "engine-reset" && !window.confirm("恢复内置兼容引擎并重启 Tailscale 服务？")) return;
+
+  busy = true;
+  busyLabel = "";
+  const labels = {
+    start: "正在启动服务…",
+    stop: "正在停止服务…",
+    restart: "正在重启服务…",
+    enable: "正在启用…",
+    disable: "正在禁用…",
+    "lan-apply": "正在切换局域网模式…",
+    "auth-retry": "正在重试自动登录…",
+    "engine-check": "正在检查更新…",
+    "engine-prepare": "正在下载并校验引擎…",
+    "engine-apply": "正在应用引擎并重启…",
+    "engine-reset": "正在恢复内置引擎…",
+    "toggle-auto": "正在保存设置…",
+  };
+  busyLabel = labels[action] || "处理中…";
+  setNotice(busyLabel);
+  renderAll();
+
+  try {
+    switch (action) {
+      case "open-panel":
+        busyLabel = "正在打开面板…";
+        renderAll();
+        await actionOpenPanel();
+        return;
+      case "auth-open":
+        await actionAuthOpen();
+        return;
+      case "open-auth-url":
+        await actionOpenAuthUrl();
+        return;
+      case "copy-ip":
+        if (status?.ipv4) {
+          if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(status.ipv4);
+          else throw new Error("剪贴板不可用");
+          setNotice("已复制 Tailscale IP");
+        }
+        return;
+      case "toggle-auto": {
+        const command = status?.auth?.enabled === false ? "auto-auth-on" : "auto-auth-off";
+        const out = await run(COMMANDS[command], 10000);
+        setNotice(out.trim());
+        await loadStatus(false, true);
+        return;
+      }
+      case "lan-apply": {
+        const command = `lan-${lanDraft}`;
+        if (!COMMANDS[command]) throw new Error("无效的局域网模式");
+        const out = await run(COMMANDS[command], 30000);
+        setNotice(out.trim());
+        await loadStatus(false, true);
+        return;
+      }
+      case "start":
+      case "stop":
+      case "restart":
+      case "enable":
+      case "disable":
+      case "auth-retry": {
+        const out = await run(COMMANDS[action], 40000);
+        setNotice(out.trim());
+        await loadStatus(false, true);
+        return;
+      }
+      case "engine-check":
+      case "engine-prepare":
+      case "engine-apply":
+      case "engine-reset": {
+        const timeout = action === "engine-prepare" ? 200000 : action === "engine-apply" || action === "engine-reset" ? 60000 : 40000;
+        const raw = await run(COMMANDS[action], timeout);
+        const parsed = parseStructured(raw);
+        if (parsed && typeof parsed.current === "string") {
+          engine = parsed;
+          if (status) status.engine = parsed;
+        }
+        setNotice(action === "engine-prepare" ? "引擎已下载并校验完成，可以点击“应用并重启”" : "操作完成");
+        await loadStatus(false, true);
+        return;
+      }
+      default:
+        throw new Error("未知操作");
+    }
+  } catch (error) {
+    setNotice(`${error.message || error}`, true);
+  } finally {
+    busy = false;
+    busyLabel = "";
+    renderAll();
+  }
+}
+
+async function loadOutput(kind) {
+  if (busy) return;
+  busy = true;
+  busyLabel = kind === "diagnostics" ? "正在收集诊断…" : "正在读取日志…";
+  setNotice(busyLabel);
+  renderAll();
+  const out = $("diag-output");
+  try {
+    const raw = await run(kind === "diagnostics" ? COMMANDS.diagnostics : COMMANDS.logs, kind === "diagnostics" ? 30000 : 12000);
+    out.hidden = false;
+    out.textContent = raw.trim() || "（无内容）";
+    setNotice(kind === "diagnostics" ? "详细诊断已生成" : "日志已加载");
+  } catch (error) {
+    out.hidden = false;
+    out.textContent = `加载失败：${error.message || error}`;
+    setNotice("加载失败", true);
+  } finally {
+    busy = false;
+    busyLabel = "";
+    renderAll();
+  }
+}
+
+function bindEvents() {
+  $("refresh").addEventListener("click", () => loadStatus(true));
+  document.querySelectorAll(".tab").forEach((tab) => {
+    tab.addEventListener("click", () => setTab(tab.dataset.tab));
+  });
+  document.getElementById("app").addEventListener("click", (event) => {
+    const target = event.target.closest("button[data-act]");
+    if (target && target.dataset.act) {
+      const act = target.dataset.act;
+      if (act === "copy-ip") {
+        if (busy) return;
+        busy = true;
+        busyLabel = "正在复制…";
+        renderAll();
+        handleAction("copy-ip").finally(() => { busy = false; busyLabel = ""; renderAll(); });
+        return;
+      }
+      void handleAction(act);
+      return;
+    }
+    const lanBtn = event.target.closest("#lan-options button[data-lan]");
+    if (lanBtn && !busy) {
+      lanDraft = lanBtn.dataset.lan;
+      renderSettingsPage();
+    }
+  });
+  $("lan-apply").addEventListener("click", () => void handleAction("lan-apply"));
+  $("auto-auth").addEventListener("click", () => void handleAction("toggle-auto"));
+  $("load-diag").addEventListener("click", () => void loadOutput("diagnostics"));
+  $("load-logs").addEventListener("click", () => void loadOutput("logs"));
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") {
+      if (!busy) void loadStatus(false, true);
+      startPolling();
+    } else {
+      stopPolling();
+    }
+  });
+}
+
+function startPolling() {
+  stopPolling();
+  refreshTimer = window.setInterval(() => {
+    if (document.visibilityState === "visible" && !busy && !document.hidden) {
+      void loadStatus(false, true);
+    }
+  }, 6000);
+}
+
+function stopPolling() {
+  if (refreshTimer !== null) {
+    window.clearInterval(refreshTimer);
+    refreshTimer = null;
+  }
+}
+
+function boot() {
+  bindEvents();
+  const snapshot = loadSnapshot();
+  if (snapshot) {
+    status = snapshot;
+    engine = snapshot.engine || null;
+    lanDraft = snapshot.lanMode || "auto";
+    renderAll();
+  } else {
+    renderAll();
+  }
+  void loadStatus(false, true);
+  startPolling();
+}
+
+boot();

@@ -1,0 +1,17 @@
+[package]
+name = "nextd"
+version = "0.1.0"
+edition = "2021"
+description = "Tailscaled Next core daemon and control CLI"
+
+[dependencies]
+serde_json = "1"
+libc = "0.2"
+sha2 = "0.10"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+panic = "abort"
+codegen-units = 1

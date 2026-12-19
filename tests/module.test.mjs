@@ -1,0 +1,76 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const MOD = path.join(ROOT, "build/module");
+
+test("module metadata matches Tailscaled Next beta1001 contract", () => {
+  const prop = fs.readFileSync(path.join(ROOT, "module.prop"), "utf8");
+  const map = Object.fromEntries(
+    prop.split("\n").filter((l) => l.includes("=")).map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]),
+  );
+  assert.equal(map.id, "tailscaled-next");
+  assert.equal(map.name, "Tailscaled Next");
+  assert.equal(map.version, "beta1001");
+  assert.equal(map.author, "Analytical_CN");
+  assert.match(map.description, /Rust/);
+  assert.ok(Number(map.versionCode) > 0);
+});
+
+test("built module tree contains runtime, webui, helper and engine", (t) => {
+  if (!fs.existsSync(MOD)) {
+    t.skip("build/module missing; run scripts/build.sh first");
+    return;
+  }
+  for (const rel of [
+    "module.prop", "service.sh", "action.sh", "uninstall.sh", "control.sh", "customize.sh",
+    "bin/nextd", "bin/tailscale", "bin/tailscaled", "engine-version",
+    "webroot/index.html", "webroot/assets/app.js", "webroot/assets/logic.js", "webroot/assets/style.css",
+    "auth/tailscaled-next-auth.apk",
+  ]) {
+    assert.ok(fs.existsSync(path.join(MOD, rel)), `missing ${rel}`);
+  }
+  const nextd = fs.statSync(path.join(MOD, "bin/nextd"));
+  assert.ok(nextd.size > 100_000 && nextd.size < 3_000_000, `unexpected nextd size ${nextd.size}`);
+  assert.equal(fs.readFileSync(path.join(MOD, "engine-version"), "utf8").trim(), "v1.106.5");
+  const webSizes = ["index.html", "assets/app.js", "assets/logic.js", "assets/style.css"]
+    .reduce((sum, f) => sum + fs.statSync(path.join(MOD, "webroot", f)).size, 0);
+  assert.ok(webSizes < 80_000, `webroot too large: ${webSizes}`);
+});
+
+test("built manifest verifies every payload file", (t) => {
+  if (!fs.existsSync(MOD)) {
+    t.skip("build/module missing");
+    return;
+  }
+  const lines = fs.readFileSync(path.join(MOD, "manifest.sha256"), "utf8").trim().split("\n");
+  assert.ok(lines.length >= 20);
+  const listed = new Set();
+  for (const line of lines) {
+    const [hash, rel] = line.split(/\s+/);
+    assert.match(hash, /^[0-9a-f]{64}$/);
+    listed.add(rel);
+    const actual = crypto.createHash("sha256").update(fs.readFileSync(path.join(MOD, rel))).digest("hex");
+    assert.equal(actual, hash, `hash mismatch for ${rel}`);
+  }
+  for (const required of ["bin/nextd", "bin/tailscaled", "webroot/index.html", "manifest.sha256"]) {
+    // manifest itself is not listed by design
+    if (required === "manifest.sha256") continue;
+    assert.ok(listed.has(required), `not in manifest: ${required}`);
+  }
+});
+
+test("auth helper APK is present and signed", (t) => {
+  const apk = path.join(ROOT, "build/auth-app/tailscaled-next-auth.apk");
+  if (!fs.existsSync(apk)) {
+    t.skip("auth apk not built");
+    return;
+  }
+  const bytes = fs.readFileSync(apk);
+  assert.ok(bytes.length > 10_000 && bytes.length < 5_000_000);
+  assert.ok(bytes.includes(Buffer.from("assets/auto.js")));
+});

@@ -1,0 +1,57 @@
+mod config;
+mod daemon;
+mod engine;
+mod health;
+mod localapi;
+mod paths;
+mod status;
+mod util;
+
+use std::process::ExitCode;
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let cmd = args.first().map(String::as_str).unwrap_or("help");
+    match cmd {
+        "daemon" => {
+            let boot = args.iter().any(|a| a == "--boot");
+            ExitCode::from(daemon::run(boot) as u8)
+        }
+        "boot" => ExitCode::from(daemon::cli_boot() as u8),
+        "status" | "status-json" => {
+            let value = status::collect();
+            if args.iter().any(|a| a == "--pretty") {
+                println!("{}", serde_json::to_string_pretty(&value).unwrap_or_default());
+            } else {
+                println!("{value}");
+            }
+            ExitCode::SUCCESS
+        }
+        "logs" => {
+            print!("{}", status::collect_logs());
+            ExitCode::SUCCESS
+        }
+        "diagnostics" => {
+            print!("{}", status::diagnostics_report());
+            ExitCode::SUCCESS
+        }
+        "engine-status" => {
+            println!("{}", engine::status_json());
+            ExitCode::SUCCESS
+        }
+        "version" => {
+            println!("{}", paths::module_version());
+            ExitCode::SUCCESS
+        }
+        "help" | "--help" | "-h" => {
+            println!(
+                "Tailscaled Next nextd\n\n用法: nextd <command>\n  status               快速状态 JSON\n  logs                 查看脱敏日志\n  diagnostics          详细诊断（较慢）\n  restart|start|stop   服务生命周期\n  enable|disable|toggle\n  web-ensure|web-restart\n  lan-auto|lan-local|lan-tailscale\n  auto-auth-on|auto-auth-off|auth-retry|auth-open|auth-url\n  engine-status|engine-check|engine-prepare|engine-apply\n  boot|shutdown|version"
+            );
+            ExitCode::SUCCESS
+        }
+        other => {
+            let extra = args.get(1).map(String::as_str);
+            ExitCode::from(daemon::cli_command(other, extra) as u8)
+        }
+    }
+}
