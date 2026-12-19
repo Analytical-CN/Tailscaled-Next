@@ -15,4 +15,4 @@ authors:
 compatibility:
   architectures: [arm64-v8a]
 release:
-  assetPattern: "Tailscaled-Next-v*.zip"
+  assetPattern: "Tailscaled-Next-beta*.zip"

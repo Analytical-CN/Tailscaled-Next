@@ -8,10 +8,10 @@ if [ "$BOOTMODE" != true ]; then
 fi
 case "$ARCH" in
   arm64) ;;
-  *) abort "Tailscaled Next beta1001 supports arm64-v8a only" ;;
+  *) abort "Tailscaled Next beta1002 supports arm64-v8a only" ;;
 esac
 
-ui_print "- Installing Tailscaled Next beta1001 for arm64"
+ui_print "- Installing Tailscaled Next beta1002 for arm64"
 unzip -oq "$ZIPFILE" -x 'META-INF/*' -d "$MODPATH" || abort "Module extraction failed"
 [ -f "$MODPATH/manifest.sha256" ] || abort "Missing payload manifest"
 ( cd "$MODPATH" && sha256sum -c manifest.sha256 >/dev/null 2>&1 ) || abort "Payload integrity verification failed"

@@ -2,35 +2,25 @@
 
 本文件记录 Tailscaled Next 的版本变更与升级注意事项。安装与使用说明见 [README](README.md)，适用范围与验证记录见 [docs/scope.md](docs/scope.md) 与 [docs/verification-beta1001.md](docs/verification-beta1001.md)。
 
-## beta1001 — 2026-12-19（2026-12-20 更新）
+## beta1002 — 2026-12-20
 
-首个公开版本（versionCode `1001`，模块 ID `tailscaled-next`，作者 Analytical_CN，AGPL-3.0-only）。
+基于 beta1001 的功能更新（versionCode `1002`，模块 ID `tailscaled-next`，AGPL-3.0-only）。
 
-### 核心（Rust `nextd`）
+### 用户空间转发桥（`MODE=userspace`，Rust 自研）
 
-- Rust 控制守护与 CLI：通过 unix socket 直连 tailscaled 本地 API 聚合状态；管理 tailscaled / web 子进程；SIGCHLD 事件 + 10 s 健康巡查；tailscaled 崩溃 1–60 s 退避重启；web 面板看门狗。
-- 状态聚合与结论判定：`ok / stopped / disabled / starting / needs-login / login-expired / needs-machine-auth / network-issue / degraded / daemon-down`。
-- 引擎管理：`engine-check / engine-prepare / engine-apply / engine-reset`，官方引擎包 SHA-256 与版本校验、状态备份、失败自动回滚。
-- 日志脱敏与 512 KB 截断轮转；登录链接与密钥/token 不进入状态输出与日志。
-- 首次启动自动复用旧 `kernelsu-tailscaled` 的 `tailscaled.state`（保留旧数据，可回滚）。
+- 自研 Rust 转发桥（smoltcp 0.12，0BSD；集成后作为 `nextd _tun-bridge` 子进程运行，保持崩溃隔离）：自建 TUN（默认 `tailscale0`，MTU 1280，地址 `100.100.100.1/32`），把 `100.64.0.0/10` 写入 table 52（metric 5，必要时添加 rule 5270），退出/被杀时自动清理路由与网卡；崩溃由 `nextd` 看门狗按 1–60 s 退避重启。
+- TCP：smoltcp 透明接收任意目的地址，32 KiB 缓冲、最多 32 并发流，逐流转本地 SOCKS5 `CONNECT`；UDP：按源端点建立 SOCKS5 `UDP ASSOCIATE` 并还原 IPv4/UDP 回包。仅 IPv4，不处理 ICMP/分片。
+- 与守护编译为同一二进制，复用配置加载；支持修改 `MODE` 后重启或自动热切换；随包不再包含 hev-socks5-tunnel。
+- 事件驱动：主循环使用 `poll(TUN, eventfd)`，泵/拨号线程即时唤醒；空闲 30 s 从 14 ticks / 5835 次自愿上下文切换降为 **0 ticks / 0 次**，常驻内存约 4.5 MB。
+- 稳定性与性能修复：补全主循环唤醒条件（可排空 / 可推送 / CloseWait / Closed / TimeWait）、应用侧 FIN 正确半关闭上游、TUN 写队列满时 `poll(POLLOUT)` 重试不再静默丢包、SOCKS 写线程取走数据后唤醒主循环（消除上传 32 KB 窗口边界约 200 ms 停等）、`poll` 返回后刷新时间戳避免空闲后首个新连接被误判拨号超时。
+- Y700 隔离基准（本机 TUN + 本机 SOCKS5，32 MiB 单流，n=24/方向）：下载中位 **0.170 s（约 189 MB/s，桥 CPU 约 17 ticks/32 MiB）**，上传中位 **0.048 s（约 667 MB/s，最大 0.057 s，0/24 超过 0.1 s）**；经真实 tailscaled SOCKS 的 HTTP 功能性验证返回 200（0.193 s）。真实端到端吞吐受测试时 DERP 中继路径限制，未作宣称。
 
-### 登录过期自动恢复
+### 维持 ADB 调试（可选，默认关闭）
 
-- 独立登录助手 APK（`com.analyticalcn.tailscalednext`）：可见 WebView 完成首次绑定，常驻低优先级前台服务，1 px 隐藏 WebView 自动完成登录页；默认无桌面入口、无最近任务，由 WebUI 或守护通过 root 显式拉起；若 ROM 拦截后台启动，会临时显示桌面别名图标兜底，打开后自动收起。
-- 静默登录支持 **Microsoft / Google / GitHub**（默认顺序 `microsoft → google → github`）；遇到密码/邮箱/用户名输入页即判定该提供方无会话并切换下一个，不自动填写凭据，全部失败回到手动提示；Apple 与 Passkey 不参与自动点击。
-- 失效自动恢复状态机：尝试中 / 冷却 / 失败（3 次后停止自动重试），退避 15→30→60→120→240→300 s；恢复成功记录 `lastSuccessAt`；可在 WebUI 手动重试。
-- 后台运行豁免：自动授予通知权限，设置 `START_FOREGROUND` / `RUN_IN_BACKGROUND` / `RUN_ANY_IN_BACKGROUND` / `SYSTEM_ALERT_WINDOW` / `WAKE_LOCK` AppOps 并加入 `deviceidle` 白名单；静默认证期间持有时限性 `PARTIAL_WAKE_LOCK`。
-
-### WebUI
-
-- 自研静态中文页面（无框架、无外链，约 70 KB；暗/亮主题跟随系统；首屏先用 localStorage 快照绘制再刷新）。
-- 四个页签，顺序为 **状态 / 引擎 / ADB / 设置**：
-  - **状态**：结论卡 + 原因 + 主操作；出现「重启服务」的位置旁边提供「禁用服务」（停止 Tailscale 服务并取消开机自启，带确认，之后主操作变为「启动服务」）；自动恢复登录卡合并了状态胶囊、总开关与操作按钮（打开登录助手 / 立即重试 / 浏览器打开登录页）；连接信息（设备名、tailnet、在线节点、密钥到期、局域网模式、引擎版本）。
-  - **引擎**：当前 / 内置 / 最新 / 待应用版本；检查更新、下载并校验、应用并重启、恢复内置引擎；更新步骤状态。
-  - **ADB**：USB 调试总开关、三段式静默 USB 调试（点选即应用，危险模式仍有二次确认）、维持 ADB 调试（开关 / 端口 / 连接命令复制）。
-  - **设置**：局域网访问模式、详细诊断与日志（慢路径检查收在这里）、关于卡（版本、作者、GitHub、AGPL-3.0、致谢）。禁用模块交给 KernelSU 管理器；页面不再提供服务控制卡。
-- 顶栏显示模块版本、作者 Analytical_CN 与 `Rust` 徽标；关于卡与顶栏使用同一盾牌图标。
-- 登录助手图标、标题与文案统一为通用登录措辞（如「完成登录后将自动返回」）。
+- ADB 页开关或命令 `adbd-on / adbd-off / adbd-port <端口>`（默认 5354，范围 1024–65535）；配置保存在 `next-settings.json`（`adbdKeep` / `adbdPort`）。
+- 守护每 10 s 读取 `/proc/net/tcp{,6}` 判断目标端口是否监听（不建连接、不额外起 shell）；未监听时按需 `setprop service.adb.tcp.port <端口>` 并执行 `setprop ctl.restart adbd`（停用回落 `ctl.start adbd`），失败按 2–60 s 退避重试；关闭时清除端口并重启 adbd。
+- 已在目标端口监听且属性一致时不重启 adbd；`status` 的 `adbd` 字段与诊断项 `adbd-not-listening` / `adbd-listening-external` 给出状态。
+- 仅负责保持 TCP 监听：不写入密钥、不代点授权弹窗、不配对；默认访问受系统 RSA 授权保护。不要与其它修改 adbd 端口的脚本同时作为写者。
 
 ### USB 调试与静默授权（ADB 页）
 
@@ -43,21 +33,16 @@
 - `status.adbd` 增加 `usbDebugging / silent / silentActive / proxyRunning / backendPort / secureOverride / autoAuthorized / lastAutoHost / lastAutoAt / policyError`；新增诊断项 `adb-silent-not-ready`；代理统计在 `run/adb-proxy.json`，日志为 `logs/adb-proxy.log`（不含完整公钥）。
 - 已知：`privileged` 仅支持 IPv4 Tailscale 来源，首次 `adb connect` 可能先提示一次 `failed to authenticate` 后自动重连成功；`all` 下若守护被强制杀死不会自动恢复 `ro.adb.secure`；`status` 因实时查询 `adb_enabled` 耗时略增（约 11 → 22 ms）。
 
-### 维持 ADB 调试（可选，默认关闭）
+### WebUI
 
-- ADB 页开关或命令 `adbd-on / adbd-off / adbd-port <端口>`（默认 5354，范围 1024–65535）；配置保存在 `next-settings.json`（`adbdKeep` / `adbdPort`）。
-- 守护每 10 s 读取 `/proc/net/tcp{,6}` 判断目标端口是否监听（不建连接、不额外起 shell）；未监听时按需 `setprop service.adb.tcp.port <端口>` 并执行 `setprop ctl.restart adbd`（停用回落 `ctl.start adbd`），失败按 2–60 s 退避重试；关闭时清除端口并重启 adbd。
-- 已在目标端口监听且属性一致时不重启 adbd；`status` 的 `adbd` 字段与诊断项 `adbd-not-listening` / `adbd-listening-external` 给出状态。
-- 仅负责保持 TCP 监听：不写入密钥、不代点授权弹窗、不配对；默认访问受系统 RSA 授权保护。不要与其它修改 adbd 端口的脚本同时作为写者。
-
-### 用户空间转发桥（`MODE=userspace`，Rust 自研）
-
-- 自研 Rust 转发桥（smoltcp 0.12，0BSD；集成后作为 `nextd _tun-bridge` 子进程运行，保持崩溃隔离）：自建 TUN（默认 `tailscale0`，MTU 1280，地址 `100.100.100.1/32`），把 `100.64.0.0/10` 写入 table 52（metric 5，必要时添加 rule 5270），退出/被杀时自动清理路由与网卡；崩溃由 `nextd` 看门狗按 1–60 s 退避重启。
-- TCP：smoltcp 透明接收任意目的地址，32 KiB 缓冲、最多 32 并发流，逐流转本地 SOCKS5 `CONNECT`；UDP：按源端点建立 SOCKS5 `UDP ASSOCIATE` 并还原 IPv4/UDP 回包。仅 IPv4，不处理 ICMP/分片。
-- 与守护编译为同一二进制，复用配置加载；支持修改 `MODE` 后重启或自动热切换；随包不再包含 hev-socks5-tunnel。
-- 事件驱动：主循环使用 `poll(TUN, eventfd)`，泵/拨号线程即时唤醒；空闲 30 s 从 14 ticks / 5835 次自愿上下文切换降为 **0 ticks / 0 次**，常驻内存约 4.5 MB。
-- 稳定性与性能修复：补全主循环唤醒条件（可排空 / 可推送 / CloseWait / Closed / TimeWait）、应用侧 FIN 正确半关闭上游、TUN 写队列满时 `poll(POLLOUT)` 重试不再静默丢包、SOCKS 写线程取走数据后唤醒主循环（消除上传 32 KB 窗口边界约 200 ms 停等）、`poll` 返回后刷新时间戳避免空闲后首个新连接被误判拨号超时。
-- Y700 隔离基准（本机 TUN + 本机 SOCKS5，32 MiB 单流，n=24/方向）：下载中位 **0.170 s（约 189 MB/s，桥 CPU 约 17 ticks/32 MiB）**，上传中位 **0.048 s（约 667 MB/s，最大 0.057 s，0/24 超过 0.1 s）**；经真实 tailscaled SOCKS 的 HTTP 功能性验证返回 200（0.193 s）。真实端到端吞吐受测试时 DERP 中继路径限制，未作宣称。
+- 自研静态中文页面（无框架、无外链，约 70 KB；暗/亮主题跟随系统；首屏先用 localStorage 快照绘制再刷新）。
+- 四个页签，顺序为 **状态 / 引擎 / ADB / 设置**：
+  - **状态**：结论卡 + 原因 + 主操作；出现「重启服务」的位置旁边提供「禁用服务」（停止 Tailscale 服务并取消开机自启，带确认，之后主操作变为「启动服务」）；自动恢复登录卡合并了状态胶囊、总开关与操作按钮（打开登录助手 / 立即重试 / 浏览器打开登录页）；连接信息（设备名、tailnet、在线节点、密钥到期、局域网模式、引擎版本）。
+  - **引擎**：当前 / 内置 / 最新 / 待应用版本；检查更新、下载并校验、应用并重启、恢复内置引擎；更新步骤状态。
+  - **ADB**：USB 调试总开关、三段式静默 USB 调试（点选即应用，危险模式仍有二次确认）、维持 ADB 调试（开关 / 端口 / 连接命令复制）。
+  - **设置**：局域网访问模式、详细诊断与日志（慢路径检查收在这里）、关于卡（版本、作者、GitHub、AGPL-3.0、致谢）。禁用模块交给 KernelSU 管理器；页面不再提供服务控制卡。
+- 顶栏显示模块版本、作者 Analytical_CN 与 `Rust` 徽标；关于卡与顶栏使用同一盾牌图标。
+- 登录助手图标、标题与文案统一为通用登录措辞（如「完成登录后将自动返回」）。
 
 ### 修复与其他改进
 
@@ -82,6 +67,43 @@
 - `restart` 后恢复 `Running` 约 9–15 s，取决于 Tailscale 控制面握手。
 - 登录助手需至少手动打开一次；被系统清理或重启后需重新打开一次；静默恢复需要已保存会话且网络可达登录服务。
 - 切换 USB 调试 / 静默模式 / 端口会重启 adbd，现有 ADB 连接短暂断开并自动重连。
+
+## beta1001 — 2026-12-19
+
+首个公开版本（versionCode `1001`，模块 ID `tailscaled-next`，AGPL-3.0-only）。
+
+### 核心（Rust `nextd`）
+
+- Rust 控制守护与 CLI：通过 unix socket 直连 tailscaled 本地 API 聚合状态；管理 tailscaled / web 子进程；SIGCHLD 事件 + 10 s 健康巡查；tailscaled 崩溃 1–60 s 退避重启；web 面板看门狗。
+- 状态聚合与结论判定：`ok / stopped / disabled / starting / needs-login / login-expired / needs-machine-auth / network-issue / degraded / daemon-down`。
+- 引擎管理：`engine-check / engine-prepare / engine-apply / engine-reset`，官方引擎包 SHA-256 与版本校验、状态备份、失败自动回滚。
+- 日志脱敏与 512 KB 截断轮转；登录链接与密钥/token 不进入状态输出与日志。
+- 首次启动自动复用旧 `kernelsu-tailscaled` 的 `tailscaled.state`（保留旧数据，可回滚）。
+
+### 登录过期自动恢复
+
+- 独立登录助手 APK（`com.analyticalcn.tailscalednext`）：可见 WebView 完成首次绑定，常驻低优先级前台服务，1 px 隐藏 WebView 自动完成登录页；默认无桌面入口、无最近任务，由 WebUI 或守护通过 root 显式拉起；若 ROM 拦截后台启动，会临时显示桌面别名图标兜底，打开后自动收起。
+- 静默登录支持 **Microsoft / Google / GitHub**（默认顺序 `microsoft → google → github`）；遇到密码/邮箱/用户名输入页即判定该提供方无会话并切换下一个，不自动填写凭据，全部失败回到手动提示；Apple 与 Passkey 不参与自动点击。
+- 失效自动恢复状态机：尝试中 / 冷却 / 失败（3 次后停止自动重试），退避 15→30→60→120→240→300 s；恢复成功记录 `lastSuccessAt`；可在 WebUI 手动重试。
+- 后台运行豁免：自动授予通知权限，设置 `START_FOREGROUND` / `RUN_IN_BACKGROUND` / `RUN_ANY_IN_BACKGROUND` / `SYSTEM_ALERT_WINDOW` / `WAKE_LOCK` AppOps 并加入 `deviceidle` 白名单；静默认证期间持有时限性 `PARTIAL_WAKE_LOCK`。
+
+### WebUI
+
+- 自研静态中文页面（纯静态、无框架、无外链；状态 / 引擎 / 设置三页；暗/亮主题跟随系统；首屏先用 localStorage 快照绘制再刷新）。
+- 顶栏显示模块版本、作者 Analytical_CN 与 `Rust` 徽标；关于卡包含开发者、项目信息（GitHub 仓库 / Issues / AGPL-3.0）与致谢，使用与顶栏相同的盾牌图标。
+- 登录助手图标、标题与文案统一为通用登录措辞。
+
+### 修复
+
+- 修复子进程 stdout/stderr 管道未排空导致 tailscaled 写日志阻塞、启动拖慢的问题。
+- 修复首次启动漏迁移旧 `tailscaled.state` 的问题。
+- 修复重新认证后 `CorpDNS=true` 且 Android 无 `/etc/resolv.conf` 导致的网络异常误报，并自动关闭 `accept-dns`。
+- 修复事务性登录链接获取问题（改为轮询本地 API `AuthURL`，落盘 0600）。
+- 修复含空格工程路径下登录助手 APK 构建问题。
+
+### 打包与发行
+
+- 许可切换为 AGPL-3.0-only，新增 `update.json` 更新通道与构建 / 部署 / 回滚脚本；登录助手 APK 随模块包分发。
 
 ---
 
