@@ -126,12 +126,54 @@ fn stop_child(child: &mut Child, grace_ms: u64) {
         if Instant::now() >= deadline {
             break;
         }
-        thread::sleep(Duration::from_millis(12));
+        thread::sleep(Duration::from_millis(5));
     }
     unsafe {
         libc::kill(pid, libc::SIGKILL);
     }
     let _ = child.wait();
+}
+
+/// Stop several managed children together: signal every live process first,
+/// then wait for all of them in one 5 ms poll loop, escalating only children
+/// that pass their own grace deadline. Serial stop_child() calls paid the sum
+/// of web + tailscaled shutdown latencies on every service restart.
+fn stop_children_parallel(children: Vec<(Child, u64)>) {
+    if children.is_empty() {
+        return;
+    }
+    for (child, _) in &children {
+        unsafe {
+            libc::kill(child.id() as i32, libc::SIGTERM);
+        }
+    }
+    let started = Instant::now();
+    let mut items: Vec<(Child, u64, bool)> = children.into_iter().map(|(c, g)| (c, g, false)).collect();
+    loop {
+        let mut all_done = true;
+        for (child, grace_ms, done) in items.iter_mut() {
+            if *done {
+                continue;
+            }
+            match child.try_wait() {
+                Ok(Some(_)) | Err(_) => {
+                    *done = true;
+                }
+                Ok(None) => {
+                    all_done = false;
+                    if started.elapsed() >= Duration::from_millis(*grace_ms) {
+                        unsafe {
+                            libc::kill(child.id() as i32, libc::SIGKILL);
+                        }
+                    }
+                }
+            }
+        }
+        if all_done {
+            break;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
 }
 
 fn escape_self_cgroup() {
@@ -305,12 +347,18 @@ struct Daemon {
     adb_proxy_backoff_secs: u64,
     adb_proxy_next_restart_at: u64,
     adb_policy_error: String,
+    /// Serialized runtime.json without `updatedAt`; unchanged ticks skip the
+    /// atomic write so a quiet daemon stops rewriting flash every 10 s.
+    runtime_key: String,
+    /// Last time the DNS prefs heal path queried Tailscale (60 s throttle).
+    last_dns_check_at: u64,
+    /// (installed, at) cache for the login helper package scan.
+    helper_cache: Option<(bool, u64)>,
 }
 
 impl Daemon {
-    fn write_runtime(&self) {
-        let runtime = json!({
-            "updatedAt": util::now_secs(),
+    fn write_runtime(&mut self) {
+        let mut runtime = json!({
             "wanted": self.wanted,
             "lifecycle": self.lifecycle,
             "nextdPid": std::process::id(),
@@ -333,7 +381,13 @@ impl Daemon {
             },
             "auth": self.auth.to_json(),
         });
+        let key = runtime.to_string();
+        if key == self.runtime_key {
+            return;
+        }
+        runtime["updatedAt"] = json!(util::now_secs());
         let _ = util::write_private(&paths::runtime_file(), runtime.to_string().as_bytes());
+        self.runtime_key = key;
     }
 
     fn save_auth(&self) {
@@ -457,7 +511,7 @@ impl Daemon {
             if Instant::now() >= deadline {
                 return false;
             }
-            thread::sleep(Duration::from_millis(12));
+            thread::sleep(Duration::from_millis(4));
         }
     }
 
@@ -510,7 +564,7 @@ impl Daemon {
                 self.stop_web();
                 return Err("web 面板启动超时".into());
             }
-            thread::sleep(Duration::from_millis(15));
+            thread::sleep(Duration::from_millis(5));
         }
     }
 
@@ -576,7 +630,7 @@ impl Daemon {
                 self.stop_tun_bridge();
                 return Err("用户空间转发启动超时".into());
             }
-            thread::sleep(Duration::from_millis(20));
+            thread::sleep(Duration::from_millis(10));
         }
     }
 
@@ -592,10 +646,25 @@ impl Daemon {
     }
 
     fn stop_all_components(&mut self) {
-        self.stop_login_child();
-        self.stop_web();
-        self.stop_tun_bridge();
-        self.stop_tailscaled();
+        let mut children: Vec<(Child, u64)> = Vec::new();
+        if let Some(c) = self.login_child.take() {
+            children.push((c, 500));
+        }
+        if let Some(c) = self.web.take() {
+            children.push((c, 1000));
+        }
+        if let Some(c) = self.tun_bridge.take() {
+            children.push((c, 900));
+        }
+        if let Some(c) = self.tailscaled.take() {
+            children.push((c, 2500));
+        }
+        self.login_child = None;
+        self.web_pid = 0;
+        self.tun_bridge_pid = 0;
+        self.tailscaled_pid = 0;
+        stop_children_parallel(children);
+        let _ = fs::remove_file(paths::socket_file());
     }
 
     fn stop_login_child(&mut self) {
@@ -655,8 +724,16 @@ impl Daemon {
         self.start_runtime()
     }
 
-    fn helper_installed(&self) -> bool {
-        health::package_installed(&self.cfg.auth_package)
+    fn helper_installed(&mut self) -> bool {
+        let now = util::now_secs();
+        if let Some((installed, at)) = self.helper_cache {
+            if now.saturating_sub(at) < 30 {
+                return installed;
+            }
+        }
+        let installed = health::package_installed(&self.cfg.auth_package);
+        self.helper_cache = Some((installed, now));
+        installed
     }
 
     fn am_bin() -> &'static str {
@@ -708,6 +785,18 @@ impl Daemon {
         let action = format!("{}.STOP", self.cfg.auth_package);
         let receiver = format!("{}/.AuthReceiver", self.cfg.auth_package);
         let _ = util::capture_timeout(5, Self::am_bin(), &["broadcast", "-a", &action, "-n", &receiver]);
+    }
+
+    /// Fire-and-forget STOP broadcast. `am broadcast` starts a fresh
+    /// app_process JVM (~0.3-0.5 s); keeping it off the tick path lets the
+    /// recovered state reach runtime.json / the WebUI immediately.
+    fn stop_helper_async(&self) {
+        let action = format!("{}.STOP", self.cfg.auth_package);
+        let receiver = format!("{}/.AuthReceiver", self.cfg.auth_package);
+        let am = Self::am_bin().to_string();
+        thread::spawn(move || {
+            let _ = util::capture_timeout(5, &am, &["broadcast", "-a", &action, "-n", &receiver]);
+        });
     }
 
     fn ensure_auth_url(&mut self) -> Option<String> {
@@ -814,7 +903,6 @@ impl Daemon {
         log_info(&format!("auto login success count: {}", self.auth.success_count));
         self.auth.cooldown_until = 0;
         self.auth.helper_started_at = 0;
-        self.stop_helper();
         self.stop_login_child();
         let _ = fs::remove_file(paths::auth_url_file());
         if let Ok(mut g) = self.auth_url.lock() {
@@ -822,6 +910,7 @@ impl Daemon {
         }
         self.save_auth();
         self.write_runtime();
+        self.stop_helper_async();
     }
 
     fn auth_fail(&mut self, reason: &str) {
@@ -832,11 +921,11 @@ impl Daemon {
         let delay = 15u64.saturating_mul(1u64 << (self.auth.attempts.saturating_sub(1)).min(5)).min(300);
         self.auth.cooldown_until = now + delay;
         self.auth.helper_started_at = 0;
-        self.stop_helper();
         self.stop_login_child();
         log_error(&format!("auto login attempt failed ({}/3): {reason}", self.auth.attempts));
         self.save_auth();
         self.write_runtime();
+        self.stop_helper_async();
     }
 
     fn trigger_auth(&mut self) {
@@ -891,11 +980,17 @@ impl Daemon {
         if Path::new("/etc/resolv.conf").exists() {
             return false;
         }
+        let now = util::now_secs();
+        // Probe tailscaled prefs at most once a minute while Running; the
+        // previous tick path cost a localapi round trip every 10 s forever.
+        if now.saturating_sub(self.last_dns_check_at) < 60 {
+            return false;
+        }
+        self.last_dns_check_at = now;
         let Ok(prefs) = localapi::prefs(&paths::socket_file(), 600) else { return false };
         if prefs.get("CorpDNS").and_then(Value::as_bool) != Some(true) {
             return false;
         }
-        let now = util::now_secs();
         if now.saturating_sub(self.last_pref_fix_at) < 30 {
             return false;
         }
@@ -941,10 +1036,10 @@ impl Daemon {
             if self.auth.state == "attempting" {
                 self.auth.state = "idle".into();
                 self.auth.helper_started_at = 0;
-                self.stop_helper();
                 self.stop_login_child();
                 self.save_auth();
                 self.write_runtime();
+                self.stop_helper_async();
             }
             return;
         }
@@ -954,7 +1049,8 @@ impl Daemon {
             }
             return;
         }
-        if !self.cfg.auto_auth || !self.helper_installed() {
+        let auto_auth = self.cfg.auto_auth;
+        if !auto_auth || !self.helper_installed() {
             return;
         }
         if self.auth.state == "failed" && self.auth.attempts >= 3 {
@@ -1098,6 +1194,16 @@ impl Daemon {
     }
 
     fn dispatch(&mut self, value: &Value) -> Value {
+        let cmd = value.get("cmd").and_then(Value::as_str).unwrap_or("");
+        if cmd != "ping" {
+            // Any control command may change values cached for status probes.
+            crate::probe::invalidate();
+            self.helper_cache = None;
+        }
+        self.dispatch_inner(value)
+    }
+
+    fn dispatch_inner(&mut self, value: &Value) -> Value {
         // Commands that act on mode-dependent settings (restart/start after a
         // config edit) must see the current module.conf, not the last tick's.
         if let Ok(c) = config::load() {
@@ -1558,7 +1664,7 @@ impl Daemon {
                     return Err("静默 ADB 代理启动后立即退出".into());
                 }
             }
-            thread::sleep(Duration::from_millis(25));
+            thread::sleep(Duration::from_millis(10));
         }
         self.stop_adb_proxy();
         Err(format!("静默 ADB 代理未在端口 {listen} 监听"))
@@ -1627,7 +1733,11 @@ impl Daemon {
         if self.adbd_next_check_at > now {
             return;
         }
-        let mut adbd_pid = util::pid_of_comm("adbd").unwrap_or(0);
+        let mut adbd_pid = if self.adbd_pid > 0 && util::pid_alive(self.adbd_pid) {
+            self.adbd_pid
+        } else {
+            util::pid_of_comm("adbd").unwrap_or(0)
+        };
         let mut usb = self.adb_usb_cache;
         if usb.is_none() {
             usb = adbd::usb_enabled();
@@ -1736,7 +1846,11 @@ impl Daemon {
         };
 
         if let Some(port) = want_tcp {
-            let alive = util::pid_of_comm("adbd").unwrap_or(0);
+            let alive = if adbd_pid > 0 && util::pid_alive(adbd_pid) {
+                adbd_pid
+            } else {
+                util::pid_of_comm("adbd").unwrap_or(0)
+            };
             let listening = adbd::listening(port);
             if listening && alive != 0 && !need_restart {
                 if want_proxy {
@@ -1840,7 +1954,11 @@ impl Daemon {
         }
 
         // No TCP listener desired (USB-only or allow-all with keep off).
-        let alive = util::pid_of_comm("adbd").unwrap_or(0);
+        let alive = if adbd_pid > 0 && util::pid_alive(adbd_pid) {
+            adbd_pid
+        } else {
+            util::pid_of_comm("adbd").unwrap_or(0)
+        };
         let leave_tcp = self.adbd_state != "off";
         if need_restart || leave_tcp || alive == 0 {
             if leave_tcp {
@@ -2061,7 +2179,7 @@ impl Daemon {
             || (self.cfg.mode == "userspace" && self.tun_bridge.is_none())
             || healed
             || has_health;
-        let interval = if urgent { 2 } else { 10 };
+        let interval = if urgent { 1 } else { 10 };
         // Wake up in time for auth cooldown and daemon restart deadlines.
         let mut next = now + interval;
         if self.auth.state == "cooldown" && self.auth.cooldown_until > now {
@@ -2303,6 +2421,9 @@ pub fn run(boot: bool) -> i32 {
         adb_proxy_backoff_secs: 1,
         adb_proxy_next_restart_at: 0,
         adb_policy_error: String::new(),
+        runtime_key: String::new(),
+        last_dns_check_at: 0,
+        helper_cache: None,
     };
     if boot && enabled {
         d.set_wanted(true);

@@ -32,7 +32,7 @@
 - **手动更新引擎**：检查官方最新版本 → 下载并 SHA-256/版本校验 → 原子切换 → 失败自动回滚；可一键恢复内置兼容引擎。
 - **局域网模式**：`自动` / `本地优先` / `Tailscale` 三选一（依赖兼容引擎的 `KST_LOCAL_LAN_TUN` / `KST_LAN_MODE`）。
 - **用户空间模式可用（Rust 转发桥）**：`MODE=userspace` 时 `tailscaled` 以 `--tun=userspace-networking --socks5-server` 运行，自研 `nextd _tun-bridge` 子进程建 TUN、把 `100.64.0.0/10` 路由（table 52，rule 5270，metric 5）接进来并在本地转成 SOCKS5 连接；桥退出自动删路由/网卡，崩溃由 `nextd` 看门狗 1–60 s 退避重启；配置改动可热切换模式（守护重载并重启运行时）。
-- **稳定与自愈**：SIGCHLD 事件驱动 + 10 s 健康巡查；tailscaled 崩溃 1–60 s 退避重启；web 面板自动拉起；Android 无 `/etc/resolv.conf` 时自动关闭 `accept-dns`，不再误报网络异常。
+- **稳定与自愈**：SIGCHLD 事件驱动 + 健康巡查（稳态 10 s，重启/登录恢复等过渡态 1 s）；tailscaled 崩溃 1–60 s 退避重启；web 面板自动拉起；Android 无 `/etc/resolv.conf` 时自动关闭 `accept-dns`，不再误报网络异常。服务停止并发执行（全部子进程先 SIGTERM 再统一等待），重启命令约 0.3 s 内返回。
 - **旧状态复用**：首次启动自动复制旧 `kernelsu-tailscaled` 的 `tailscaled.state`，沿用原节点身份与 IP；旧数据不删，可回滚。
 - **维持 ADB 调试（可选，默认关闭）**：在 ADB 页开启后，守护让 adbd 固定在设定端口（默认 `5354`）TCP 监听；重启或系统停掉 adbd 后自动恢复（2–60 s 退避重试）；不写入密钥、不自动配对，首次连接仍由系统弹窗授权；关闭时清除端口并重启 adbd。
 - **默认 USB 配置（ADB 页）**：直接读写系统 `UsbDeviceManager` 的默认 USB 偏好（与开发者选项「默认 USB 配置」同一项，`svc usb setScreenUnlockedFunctions` / `UsbManager.setScreenUnlockedFunctions`），可选仅充电 / 文件传输 MTP / 照片传输 PTP / MIDI / USB 网络共享 RNDIS（所选值同时保存到 `next-settings.json` 的 `usbDefault`）；由系统持久化并在插线解锁时应用；守护用 `NETLINK_KOBJECT_UEVENT` 监听 `power_supply` 的 battery/usb 事件，电池进入 `Charging` 时自动再应用一次已保存配置。本模块不常驻轮询、不接管 configfs。
@@ -162,8 +162,8 @@ SOCKS_LISTEN=127.0.0.1:1055
 ```sh
 # 依赖：Rust 1.100 + aarch64-linux-android target + Android NDK + JDK17 + Android build-tools + Node
 bash scripts/build.sh          # 产物 build/Tailscaled-Next-beta1004.zip
-(cd core && cargo test)        # Rust 单测 32 条（控制面 19 + 转发桥 7 + ADB 策略 3 + 自动恢复计数 1 + 默认 USB 偏好 2）
-node --test tests/*.test.mjs   # WebUI/模块/多提供方/DNS/隐藏/品牌/转发桥/adbd/USB 调试/自动恢复合并/ADB 页/支持开发/标签平衡断言 41 条
+(cd core && cargo test)        # Rust 单测 36 条（控制面/生命周期/缓存/转发桥/ADB/USB/事件）
+node --test tests/*.test.mjs   # WebUI/模块/多提供方/DNS/隐藏/品牌/转发桥/adbd/USB 调试/自动恢复合并/ADB 页/支持开发/自适应轮询/标签平衡断言 43 条
 bash scripts/deploy.sh         # 热部署到 USB 设备（默认 HA2A00BA）
 bash scripts/rollback.sh       # 回滚到 kernelsu-tailscaled
 ```

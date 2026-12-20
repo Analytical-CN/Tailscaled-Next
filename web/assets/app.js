@@ -27,6 +27,8 @@ const SNAP_KEY = "tsnext.snapshot.v1";
 const SNAP_MAX_AGE = 24 * 3600 * 1000;
 const DONATE_PROMPT_KEY = "tsnext.donatePrompt.v1";
 const DONATE_PROMPT_COUNT = 5;
+const POLL_FAST_MS = 2000;
+const POLL_IDLE_MS = 12000;
 const DONATE_DEFAULT_LEAD = "如果 Tailscaled Next 对你有帮助，欢迎请作者喝杯咖啡。";
 
 let status = null;
@@ -440,6 +442,7 @@ async function loadStatus(explicit = false, quiet = false) {
   } finally {
     $("refresh").classList.remove("spinning");
     $("refresh").disabled = false;
+    if (!busy) schedulePoll();
   }
 }
 
@@ -703,6 +706,7 @@ async function handleAction(action) {
     usbPrefPending = null;
     silentDraft = status?.adbd?.silent === "privileged" || status?.adbd?.silent === "all" ? status.adbd.silent : "off";
     renderAll();
+    schedulePoll();
   }
 }
 
@@ -726,6 +730,7 @@ async function loadOutput(kind) {
     busy = false;
     busyLabel = "";
     renderAll();
+    schedulePoll();
   }
 }
 
@@ -847,18 +852,36 @@ function bindEvents() {
   });
 }
 
-function startPolling() {
+function pollDelayMs() {
+  // Healthy states poll slowly to keep idle WebUI overhead low; anything
+  // else (starting / needs-login / degraded / network issue) refreshes fast
+  // so a restart or reconnect shows up within ~2s instead of ~6s.
+  if (!status) return POLL_FAST_MS;
+  return status.verdict === "ok" || status.verdict === "stopped" || status.verdict === "disabled"
+    ? POLL_IDLE_MS
+    : POLL_FAST_MS;
+}
+
+function schedulePoll(delay = pollDelayMs()) {
   stopPolling();
-  refreshTimer = window.setInterval(() => {
-    if (document.visibilityState === "visible" && !busy && !document.hidden) {
+  if (document.visibilityState !== "visible" || document.hidden) return;
+  refreshTimer = window.setTimeout(() => {
+    refreshTimer = null;
+    if (document.visibilityState === "visible" && !document.hidden && !busy) {
       void loadStatus(false, true);
+    } else {
+      schedulePoll();
     }
-  }, 6000);
+  }, delay);
+}
+
+function startPolling() {
+  schedulePoll();
 }
 
 function stopPolling() {
   if (refreshTimer !== null) {
-    window.clearInterval(refreshTimer);
+    window.clearTimeout(refreshTimer);
     refreshTimer = null;
   }
 }

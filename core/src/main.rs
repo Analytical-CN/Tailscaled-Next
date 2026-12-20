@@ -8,6 +8,7 @@ mod engine;
 mod health;
 mod localapi;
 mod paths;
+mod probe;
 mod status;
 mod tunbridge;
 mod uevent;

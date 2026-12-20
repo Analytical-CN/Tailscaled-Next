@@ -62,6 +62,11 @@ pub fn adb_proxy_stats_file() -> PathBuf {
     run_dir().join("adb-proxy.json")
 }
 
+/// TTL cache shared by short-lived `nextd status` probes (WebUI polling).
+pub fn probe_cache_file() -> PathBuf {
+    run_dir().join("probe-cache.json")
+}
+
 pub fn auth_file() -> PathBuf {
     run_dir().join("auth.json")
 }

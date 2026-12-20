@@ -2,6 +2,15 @@
 
 本文件记录 Tailscaled Next 的版本变更与升级注意事项。安装与使用说明见 [README](README.md)，适用范围与验证记录见 [docs/scope.md](docs/scope.md) 与 [docs/verification-beta1001.md](docs/verification-beta1001.md)。
 
+## beta1004-dev.8 — 2026-12-21
+
+服务重启 / 重连感知与稳态开销优化（dev 验证版，versionCode `100408`）：
+
+- **服务停止并发化**：`stop_all_components` 先向 login/web/tun/tailscaled 全部子进程发 SIGTERM，再在同一 5 ms 轮询里等待各自宽限期（超时才单独 SIGKILL），不再串行累加停止时间；`stop_child`、`wait_ready`、`spawn_web`、`spawn_tun_bridge`、`spawn_adb_proxy` 的轮询间隔收紧到 4–10 ms。
+- **重连/恢复感知加速**：`tick()` 在 NeedsLogin / Starting / NoState / `attempting` 等非稳态时健康巡查间隔由 2 s 缩短为 1 s；`auth_success` / `auth_fail` 先落盘状态与 `runtime.json` 再把 `am broadcast STOP` 放到后台线程（不再被新起 app_process JVM 阻塞）；WebUI 轮询由固定 6 s 改为自适应——`ok / stopped / disabled` 时 12 s，其余状态（重启中/重连中/自动恢复中/异常）2 s，隐藏页面不轮询。
+- **稳态开销**：新增 `core/src/probe.rs`，把 `nextd status` 的慢探测按 TTL 缓存在 `run/probe-cache.json`（USB 调试开关 15 s、登录助手包 60 s、引擎状态 60 s、Tailscale prefs 10 s），不再每次 `status` fork 一个 `settings`/app_process；守护控制命令成功后清空缓存。守护侧 `adbd_tick` 稳态用缓存 PID 快路径（避免每 tick 全量扫描 `/proc`）；`write_runtime` 仅在内容变化时更新 `updatedAt` 并原子写；DNS 自愈的 prefs 查询改为 60 s 节流；登录助手包扫描 30 s 缓存。
+- 测试 Rust 36 条（新增 probe TTL 缓存 2 条）、Node 43 条（新增自适应轮询断言）。
+
 ## beta1004-dev.7 — 2026-12-21
 
 默认 USB 配置选项顺序与分段控件视觉边界（dev 验证版，versionCode `100407`）：

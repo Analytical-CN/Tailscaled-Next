@@ -5,7 +5,7 @@ use std::time::Instant;
 use crate::config::Config;
 use crate::paths;
 use crate::util;
-use crate::{adbd, config, engine, health, localapi};
+use crate::{adbd, config, engine, health, localapi, probe};
 
 pub struct Ctx<'a> {
     pub enabled: bool,
@@ -298,7 +298,7 @@ pub fn collect() -> Value {
     let auth_attempts = auth.get("attempts").and_then(Value::as_u64).unwrap_or(0) as u32;
     let auth_error = auth.get("lastError").and_then(Value::as_str).unwrap_or("").to_string();
     let auth_enabled = cfg.auto_auth;
-    let helper_installed = health::package_installed(&cfg.auth_package);
+    let helper_installed = probe::helper_installed(&cfg.auth_package, now as u64);
     let cooldown_until = auth.get("cooldownUntil").and_then(Value::as_u64).unwrap_or(0);
     let next_retry_in = (cooldown_until as i64 - now).max(0);
     let last_attempt_at = auth.get("lastAttemptAt").and_then(Value::as_u64).unwrap_or(0);
@@ -310,7 +310,7 @@ pub fn collect() -> Value {
     let addrs = if native && tun_exists { health::iface_addrs(&cfg.tun_name) } else { Vec::new() };
     let addrs_ok = ipv4.as_ref().map(|ip| addrs.iter().any(|a| a == ip)).unwrap_or(false);
     let userspace_tun_ok = native || (tun_bridge_alive && health::iface_exists(&cfg.tun_name));
-    let usb_debugging = adbd::usb_enabled();
+    let usb_debugging = probe::usb_enabled(now as u64);
     let usb_on = usb_debugging.unwrap_or(false);
     let adb_policy = runtime.get("adbPolicy");
     let adbd_rt = runtime.get("adbd");
@@ -357,7 +357,7 @@ pub fn collect() -> Value {
     };
 
     let prefs_value = if backend.is_some() {
-        localapi::prefs(&sock, 600).ok()
+        probe::prefs(&sock, now as u64)
     } else {
         None
     };
@@ -458,7 +458,7 @@ pub fn collect() -> Value {
             &format!("静默调试（{label}）尚未生效，请稍候或查看诊断{extra}"),
         );
     }
-    let engine_info = engine::status_json();
+    let engine_info = probe::engine_status(now as u64);
     if let Some(err) = engine_info.get("error").and_then(Value::as_str) {
         if !err.is_empty() {
             diag("engine-invalid", "error", err);

@@ -224,6 +224,19 @@ test("auto-login switch is merged into the status page card", () => {
   assert.match(settingsPage, /详细诊断与日志/);
 });
 
+test("WebUI polls fast while reconnecting and slowly when healthy", () => {
+  assert.match(appJs, /const POLL_FAST_MS = 2000;/);
+  assert.match(appJs, /const POLL_IDLE_MS = 12000;/);
+  assert.match(appJs, /function pollDelayMs\(\)/);
+  assert.match(appJs, /status\.verdict === "ok" \|\| status\.verdict === "stopped" \|\| status\.verdict === "disabled"/);
+  assert.match(appJs, /\? POLL_IDLE_MS\s*:\s*POLL_FAST_MS/);
+  assert.match(appJs, /function schedulePoll\(delay = pollDelayMs\(\)\)/);
+  assert.match(appJs, /refreshTimer = window\.setTimeout\(/);
+  assert.match(appJs, /window\.clearTimeout\(refreshTimer\)/);
+  assert.doesNotMatch(appJs, /window\.setInterval\(/);
+  assert.match(appJs, /if \(!busy\) schedulePoll\(\);/);
+});
+
 test("ADB page selects the system default USB configuration through UsbDeviceManager", () => {
   const adbPage = (indexHtml.match(/<section id="page-adb"[\s\S]*?<\/section>/) || [""])[0];
   assert.match(adbPage, /id="usb-pref-card"/);
