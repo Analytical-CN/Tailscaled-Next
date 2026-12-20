@@ -16,7 +16,7 @@
 | 层 | 来源 | 说明 |
 |---|---|---|
 | 控制面（生命周期、状态聚合、看门狗、自愈、引擎更新、日志脱敏） | **本仓库 Rust 自研 `nextd`** | 直接通过 unix socket 调 tailscaled 本地 API，不再用 shell 热路径 |
-| WebUI | **本仓库自研静态中文页面** | 无框架、无外链，约 70 KB，暗/亮主题 |
+| WebUI | **本仓库自研静态中文页面** | 无框架、无外链，约 80 KB，暗/亮主题 |
 | 登录助手（可选） | **本仓库 Java 自研 APK** | WebView 保存登录会话，隐藏桌面入口，常驻低优先级前台服务，收到广播后静默完成 auth URL |
 | 原生数据面 / TUN / WireGuard | **Tailscale 官方引擎 + WayneShao/KernelSU-Tailscaled 的 Android 兼容补丁（1.106.5-kst2）** | 原生模式复用上游 `tailscaled` 二进制的内建 TUN；原生数据面未重写 |
 | 用户空间转发桥（`MODE=userspace`） | **本仓库 Rust 自研 `nextd _tun-bridge` 子模式**（同一二进制，smoltcp 0.12，0BSD） | 自建 TUN（默认 `tailscale0`，MTU 1280，本地地址 `100.100.100.1`），接管 `100.64.0.0/10`（table 52 / rule 5270 / metric 5），TCP 经 smoltcp 转本地 SOCKS5 `CONNECT`，UDP 走 `UDP ASSOCIATE`；随包不再包含 hev-socks5-tunnel；以子进程运行保留崩溃隔离 |

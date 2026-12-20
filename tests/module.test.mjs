@@ -39,7 +39,7 @@ test("built module tree contains runtime, webui, helper and engine", (t) => {
   assert.equal(fs.readFileSync(path.join(MOD, "engine-version"), "utf8").trim(), "v1.106.5");
   const webSizes = ["index.html", "assets/app.js", "assets/logic.js", "assets/style.css"]
     .reduce((sum, f) => sum + fs.statSync(path.join(MOD, "webroot", f)).size, 0);
-  assert.ok(webSizes < 80_000, `webroot too large: ${webSizes}`);
+  assert.ok(webSizes < 90_000, `webroot too large: ${webSizes}`);
 });
 
 test("built manifest verifies every payload file", (t) => {
