@@ -17,13 +17,13 @@ use crate::{adbd, engine, health, localapi, paths, util};
 
 /// USB debugging switch (system `Settings.Global.ADB_ENABLED`). Short TTL so a
 /// manual toggle in Developer options is picked up promptly.
-pub const TTL_USB_SECS: u64 = 15;
+pub const TTL_USB_SECS: u64 = 30;
 /// Login helper package presence.
 pub const TTL_HELPER_SECS: u64 = 60;
 /// Engine selection / staged manifest status.
 pub const TTL_ENGINE_SECS: u64 = 60;
 /// Tailscale live preferences (accept-routes / DNS / exit node).
-pub const TTL_PREFS_SECS: u64 = 10;
+pub const TTL_PREFS_SECS: u64 = 15;
 
 pub fn invalidate() {
     let _ = fs::remove_file(paths::probe_cache_file());
