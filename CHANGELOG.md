@@ -2,6 +2,30 @@
 
 本文件记录 Tailscaled Next 的版本变更与升级注意事项。安装与使用说明见 [README](README.md)，适用范围与验证记录见 [docs/scope.md](docs/scope.md) 与 [docs/verification-beta1001.md](docs/verification-beta1001.md)。
 
+## beta1004-dev.11 — 2026-12-21
+
+修正 probe 缓存内容并完成优化实测（dev 验证版，versionCode `100411`）：
+
+- `core/src/probe.rs` 缓存升级 schema v2（旧文件自动忽略）：prefs 先经 `status_prefs_from` 只保留 `acceptRoutes / acceptDNS / exitNode / exitNodeAllowLanAccess / advertiseRoutes`，不再把含私有节点/锁密钥字段的原始 localapi prefs 写入 `run/probe-cache.json`；`status.rs` 直接使用筛选后的缓存值。新增单测断言缓存不含 `privkey` / `Config`。
+- 实测（Y700 TB322FC / Android 16 / 同机有限样本）：
+  - `status`：热态 n=5 12–14 ms（中位 12 ms；改前 n=3 36–42 ms，中位 37 ms，约 -68%），冷态（删缓存）n=5 34–58 ms 中位 39 ms。
+  - 服务启停：`stop` 110–111 ms（冷态首轮 271 ms；改前 272 ms，约 -60%）；`start` 240–269 ms（其中 `tailscaled ready` 159–204 ms、`web panel ready` 14–17 ms，受 tailscaled 自身 Go 启动主导）；`restart` 270–295 ms 中位 271 ms（改前单次 295 ms，约 -8%，未达 10% 明显线）。
+  - 守护空载 60 s 窗（无 WebUI 轮询）：CPU ticks 25→9（-64%），syscr +19,283→+269（-98.6%），写字节 +5,706B→+220B，`runtime.json` 由每 10 s 重写变为 0 次（mtime 不变）。
+  - 重连感知：`tailscaled.log` 的 `Switching ipn state Starting -> Running` 与 `nextd.log` 的 `backend -> Running` 由改前相差 2 s 变为同秒（18:44:02）；WebUI 非稳态轮询 6 s→2 s、稳态 6 s→12 s。实际 tailscaled 控制面握手仍约 7–9 s（引擎内部未改）。
+- 限制：稳态为 60 s 单窗（非 30 min 长跑），启停/热态为同机小样本；自动恢复登录与真机画面未端到端实测。
+
+## beta1004-dev.10 — 2026-12-21
+
+补齐启动观测实现（dev 验证版，versionCode `100410`）：
+
+- `spawn_tailscaled` / `spawn_web` 在 `nextd.log` 记录 `tailscaled ready in N ms` / `web panel ready in N ms`；`set_wanted` 落盘一致时跳过原子写。dev.9 构建时 daemon 改动未写入源码，现已一并生效。
+
+## beta1004-dev.9 — 2026-12-21
+
+`status` 探测缓存 TTL 与 WebUI 轮询对齐（dev 验证版，versionCode `100409`）：
+
+- USB 调试开关缓存 15 s → 30 s、Tailscale prefs 缓存 10 s → 15 s，使 12 s 稳态轮询多数命中缓存；控制命令仍立即清空 `run/probe-cache.json`。
+
 ## beta1004-dev.8 — 2026-12-21
 
 服务重启 / 重连感知与稳态开销优化（dev 验证版，versionCode `100408`）：

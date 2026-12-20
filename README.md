@@ -149,6 +149,8 @@ SOCKS_LISTEN=127.0.0.1:1055
 
 `restart` 后真正回到 `Running` 约 9–15 s，取决于 Tailscale 控制面握手，新旧模块同量级；稳态对照是 120 s 短窗，未做 30 min 长跑。
 
+**服务重启 / 重连感知 / 稳态（2026-12-21，dev.8–dev.11，Y700 同机有限样本）**：`stop` 272→110–111 ms（并发 SIGTERM 全部子进程）；`restart` 295→270–295 ms 中位 271 ms（-8%，未达明显线；剩余主要是 tailscaled 自身 Go 启动 159–204 ms）；`status` 热态中位 37→12 ms（冷态 39 ms，TTL 缓存 `run/probe-cache.json` 免去每次 fork `settings`）；守护 60 s 空载窗 CPU 25→9 ticks、syscr 19,283→269、`runtime.json` 从每 10 s 重写变为 0 次；重连检测（tailscaled 切到 `Running` → 守护记录）由 2 s 降到同秒（≤1 s），WebUI 非稳态轮询 6→2 s、稳态 6→12 s。实际 tailscaled 控制面握手仍约 7–9 s（引擎内部未改）；60 s 单窗非 30 min 长跑，自动恢复登录与真机画面未端到端实测。
+
 用户空间转发桥（`MODE=userspace`）空闲稳态：30 s 采样 CPU ticks **0**、自愿上下文切换 **0**（优化前同条件 14 ticks / 5835 次），常驻内存约 4.5 MB；真实 tailscaled 下 TCP 与 UDP 均通过（DERP 中继路径吞吐波动大，不作数据面结论）。完整证据与限制见 [docs/verification-beta1001.md](docs/verification-beta1001.md)。
 
 **转发桥瓶颈修复与复测（2026-12-19 晚–20 凌晨，`nextd _tun-bridge`）**：修复主循环在 smoltcp 可推进状态（待喂数据/待排空/CloseWait/Closed/TimeWait）下仍休眠到 60 s 定时器、应用侧 FIN 未半关闭上游 SOCKS 连接、TUN 写队列满时静默丢包，以及 SOCKS 写线程消费数据后不唤醒主循环导致上传在 32 KB 窗口边界停等 ~200 ms 四处缺陷。Y700 隔离基准（本机 TUN + 本机 SOCKS5，`performance` 调频，32 MiB 单流，n=24/方向）：下载中位 **0.170 s（约 189 MB/s，桥 CPU 17 ticks/32 MiB）**，上传中位 **0.048 s（约 667 MB/s，最大 0.057 s，0/24 超过 0.1 s）**；修复前上传 p75 0.257 s、最大 0.727 s（6/16 超过 0.1 s，窗口停在 528 B 等对端探针）。缓冲扫描（8/16/32/64/128 KB，每档 n=16 交错分块）显示下载中位 144→161→192→213→218 MB/s、上传中位 26→194→653→800→877 MB/s，属本地隔离上限而非端到端瓶颈。simpleperf（带符号构建）：桥进程 70–80% 周期在 kernel、24%/9% 在 libc，nextd 用户态仅 5.9%/11.3%（其中 smoltcp 校验和 3.4%/8.0%）；真实 tailscaled 端到端本轮因 DERP 中继（`hkg` 323–459 ms）无法取得有效吞吐，仅完成 userspace 模式功能性验证（`status=ok / userspaceTun.running=true`，经真实 tailscaled SOCKS 的 HTTP ping 返回 200，0.193 s；随后已恢复 native 模式）。完整证据见 [docs/verification-beta1001.md](docs/verification-beta1001.md) §14。
@@ -162,7 +164,7 @@ SOCKS_LISTEN=127.0.0.1:1055
 ```sh
 # 依赖：Rust 1.100 + aarch64-linux-android target + Android NDK + JDK17 + Android build-tools + Node
 bash scripts/build.sh          # 产物 build/Tailscaled-Next-beta1004.zip
-(cd core && cargo test)        # Rust 单测 36 条（控制面/生命周期/缓存/转发桥/ADB/USB/事件）
+(cd core && cargo test)        # Rust 单测 37 条（控制面/生命周期/缓存/转发桥/ADB/USB/事件）
 node --test tests/*.test.mjs   # WebUI/模块/多提供方/DNS/隐藏/品牌/转发桥/adbd/USB 调试/自动恢复合并/ADB 页/支持开发/自适应轮询/标签平衡断言 43 条
 bash scripts/deploy.sh         # 热部署到 USB 设备（默认 HA2A00BA）
 bash scripts/rollback.sh       # 回滚到 kernelsu-tailscaled

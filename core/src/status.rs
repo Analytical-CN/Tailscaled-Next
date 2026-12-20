@@ -356,20 +356,11 @@ pub fn collect() -> Value {
         _ => false,
     };
 
-    let prefs_value = if backend.is_some() {
+    let prefs = if backend.is_some() {
         probe::prefs(&sock, now as u64)
     } else {
         None
     };
-    let prefs = prefs_value.as_ref().map(|p| {
-        json!({
-            "acceptRoutes": p.get("RouteAll").and_then(Value::as_bool),
-            "acceptDNS": p.get("CorpDNS").and_then(Value::as_bool),
-            "exitNode": p.get("ExitNodeID").and_then(Value::as_str).unwrap_or(""),
-            "exitNodeAllowLanAccess": p.get("ExitNodeAllowLANAccess").and_then(Value::as_bool),
-            "advertiseRoutes": p.get("AdvertiseRoutes").and_then(Value::as_array).map(|a| !a.is_empty()).unwrap_or(false),
-        })
-    });
 
     let effective_health: Vec<String> = health_list.iter().filter(|h| !health_is_benign(h)).cloned().collect();
     let ctx = Ctx {
