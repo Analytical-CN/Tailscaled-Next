@@ -50,6 +50,7 @@ for entry in ${CF_INSTALL_TARGETS:-}; do
   model=${rest%%|*}; rest=${rest#*|}
   ts=${rest%%|*}; usb=${rest#*|}
   serial=$(pick "$local_name" "$model" "$ts" "$usb") || die "$local_name 无在线且机型匹配设备" 30
+  echo "deploy $local_name via $serial" >> "$FW_DIR/behavior.log"
   "$ADB" -s "$serial" shell "mkdir -p '$REMOTE_DIR'" >> "$FW_DIR/behavior.log" 2>&1 || die "$local_name 建目录失败" 30
   "$ADB" -s "$serial" push "$ZIP_PATH" "$REMOTE_DIR/" >> "$FW_DIR/behavior.log" 2>&1 || die "$local_name 推送失败" 30
   bash "$FRAMEWORK_PROJECT/lib/deploy-impl.sh" "$serial" "$MODULE_TREE" >> "$FW_DIR/behavior.log" 2>&1 || die "$local_name 热装失败" 40

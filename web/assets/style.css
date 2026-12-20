@@ -451,6 +451,8 @@ button.about-item:active { background: var(--accent-soft); transform: scale(0.99
 .adb-silent-block { margin-top: 12px; }
 .adb-silent-block > .label { display: block; margin-bottom: 6px; }
 .adb-silent-block .segmented { margin-bottom: 8px; }
+.usb-pref-options { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.usb-pref-options button:last-child:nth-child(odd) { grid-column: 1 / -1; }
 
 /* 支持开发：关于卡内的亮色入口 + 独立弹层（二维码不再铺在页面上） */
 .support-entry {

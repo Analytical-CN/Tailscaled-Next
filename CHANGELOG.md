@@ -2,6 +2,15 @@
 
 本文件记录 Tailscaled Next 的版本变更与升级注意事项。安装与使用说明见 [README](README.md)，适用范围与验证记录见 [docs/scope.md](docs/scope.md) 与 [docs/verification-beta1001.md](docs/verification-beta1001.md)。
 
+## beta1004-dev.5 — 2026-12-21
+
+新增「默认 USB 配置」选择（ADB 页，dev 验证版，versionCode `100404`）：
+
+- 独立实现，不依赖 configfs 扫描/常驻轮询/锁定重写：通过 Android 框架 `UsbDeviceManager` / `UsbManager.setScreenUnlockedFunctions` 的官方设置路径（shell 侧 `svc usb setScreenUnlockedFunctions`）读写系统「默认 USB 配置」，与开发者选项同一持久化项；状态读取 `dumpsys usb`（`screen_unlocked_functions` / `current_functions` / `connected`）。
+- ADB 页新增「默认 USB 配置」卡：仅充电（清空默认数据功能）/ 文件传输 MTP / 照片传输 PTP / MIDI / USB 网络共享 RNDIS，点选即应用并回读校验；不通过时给出目标与当前状态。RNDIS 仅写入默认组合，实际共享仍需系统网络共享服务配合。
+- 新增命令 `nextd usb-pref`（状态 JSON）与 `nextd usb-default <none|mtp|ptp|midi|rndis>`；`status` 快路径不增加 `dumpsys` 调用，页面切到 ADB 页或刷新时才读取。
+- 测试：Rust 32 条（新增解析 dumpsys 与模式/参数校验 2 条）；Node 41 条（新增 USB 默认配置卡片与命令断言）。
+
 ## beta1004-dev.3 — 2026-12-21
 
 支持开发入口与自动恢复计数（dev 验证版，versionCode `100403`）：

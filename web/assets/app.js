@@ -18,6 +18,8 @@ import {
   primaryAction,
   secondaryActions,
   toneForVerdict,
+  usbDefaultCommand,
+  usbPrefLabel,
 } from "./logic.js";
 
 const $ = (id) => document.getElementById(id);
@@ -36,6 +38,8 @@ let notice = null;
 let refreshTimer = null;
 let lanDraft = "auto";
 let silentDraft = "off";
+let usbPref = null;
+let usbPrefPending = null;
 let outputMode = null;
 let seq = 0;
 
@@ -337,6 +341,44 @@ function renderAdbPage() {
     adbdHint.textContent = `已开启，正在等待 adbd 在端口 ${adbd.port} 就绪…`;
   }
 
+  // Default USB preference (system Developer options default; no gadget polling)
+  const pref = usbPref || {};
+  const prefAvailable = pref.available === true;
+  const prefMode = prefAvailable && ["none", "mtp", "ptp", "midi", "rndis"].includes(pref.default) ? pref.default : "";
+  const selectedPref = usbPrefPending || prefMode;
+  document.querySelectorAll("#usb-pref-options button[data-usb-pref]").forEach((btn) => {
+    const selected = btn.dataset.usbPref === selectedPref;
+    btn.setAttribute("aria-checked", String(selected));
+    btn.disabled = busy || !status || !prefAvailable;
+  });
+  const prefBadge = $("usb-pref-badge");
+  if (!status) {
+    prefBadge.textContent = "—";
+    prefBadge.className = "pill";
+  } else if (!prefAvailable) {
+    prefBadge.textContent = "不可用";
+    prefBadge.className = "pill bad";
+  } else {
+    prefBadge.textContent = usbPrefLabel(pref.default);
+    prefBadge.className = "pill ok";
+  }
+  const prefHint = $("usb-pref-hint");
+  if (!status) {
+    prefHint.textContent = "";
+  } else if (!prefAvailable) {
+    prefHint.textContent = pref.error
+      ? `系统未提供可读取的默认 USB 配置：${pref.error}`
+      : "系统未提供可读取的默认 USB 配置（读取系统 USB 状态失败）。";
+  } else {
+    const base = pref.connected
+      ? `已连接，当前 USB 组合：${usbPrefLabel(pref.current)}。`
+      : "当前未连接 USB；插线解锁后系统按默认偏好应用。";
+    const rndisNote = selectedPref === "rndis" || prefMode === "rndis"
+      ? "「USB 网络共享」只写入默认组合，实际共享仍需系统网络共享服务配合。"
+      : "";
+    prefHint.textContent = `点选即写入系统「默认 USB 配置」（与开发者选项同一项，由 UsbDeviceManager 持久化，无常驻轮询）。${base}${rndisNote}`;
+  }
+
 }
 
 function renderAll() {
@@ -360,6 +402,7 @@ function setTab(tab) {
     if (active) el.setAttribute("aria-current", "page");
     else el.removeAttribute("aria-current");
   });
+  if (tab === "adb") void loadUsbPref(true);
 }
 
 function applyStatus(next) {
@@ -394,6 +437,19 @@ async function loadStatus(explicit = false, quiet = false) {
     $("refresh").classList.remove("spinning");
     $("refresh").disabled = false;
   }
+}
+
+async function loadUsbPref(quiet = true) {
+  try {
+    const raw = await run(COMMANDS["usb-pref"], 12000);
+    const data = parseStructured(raw);
+    if (data && data.ok && data.usbPref && typeof data.usbPref === "object") usbPref = data.usbPref;
+    else usbPref = { available: false, error: (data && data.message) || "无法读取默认 USB 配置" };
+  } catch (error) {
+    usbPref = { available: false, error: error.message || String(error) };
+    if (!quiet) setNotice(`读取默认 USB 配置失败：${error.message || error}`, true);
+  }
+  renderAdbPage();
 }
 
 function parseStructured(raw) {
@@ -441,6 +497,7 @@ async function actionOpenAuthUrl() {
 async function handleAction(action) {
   if (action === "refresh") {
     await loadStatus(true);
+    if (activeTab === "adb") await loadUsbPref(true);
     return;
   }
   if (busy) return;
@@ -480,6 +537,15 @@ async function handleAction(action) {
     }
   }
 
+  if (action === "apply-usb-pref") {
+    if (!usbPrefPending) return;
+    if (usbPrefPending === "rndis" && !window.confirm("「USB 网络共享」会写入系统默认 USB 组合；实际共享仍需系统网络共享服务配合（部分 ROM 需先在通知栏或设置中开启一次 USB 网络共享）。继续？")) {
+      usbPrefPending = null;
+      renderAll();
+      return;
+    }
+  }
+
   busy = true;
   busyLabel = "";
   const labels = {
@@ -499,6 +565,7 @@ async function handleAction(action) {
     "adbd-port": "正在应用 ADB 端口…",
     "toggle-usb-debug": "正在切换 USB 调试…",
     "apply-adb-silent": "正在应用静默调试…",
+    "apply-usb-pref": "正在写入默认 USB 配置…",
   };
   busyLabel = labels[action] || "处理中…";
   setNotice(busyLabel);
@@ -550,6 +617,14 @@ async function handleAction(action) {
         window.setTimeout(() => {
           if (!busy) void loadStatus(false, true);
         }, 3000);
+        return;
+      }
+      case "apply-usb-pref": {
+        if (!usbPrefPending) throw new Error("未选择默认 USB 配置");
+        const out = await run(usbDefaultCommand(usbPrefPending), 15000);
+        setNotice(out.trim());
+        await loadStatus(false, true);
+        await loadUsbPref(true);
         return;
       }
       case "toggle-adbd": {
@@ -621,6 +696,7 @@ async function handleAction(action) {
   } finally {
     busy = false;
     busyLabel = "";
+    usbPrefPending = null;
     silentDraft = status?.adbd?.silent === "privileged" || status?.adbd?.silent === "all" ? status.adbd.silent : "off";
     renderAll();
   }
@@ -705,6 +781,17 @@ function bindEvents() {
       silentDraft = next;
       renderAll();
       void handleAction("apply-adb-silent");
+      return;
+    }
+    const prefBtn = event.target.closest("#usb-pref-options button[data-usb-pref]");
+    if (prefBtn && !busy) {
+      const next = prefBtn.dataset.usbPref;
+      const cur = usbPref?.available === true ? usbPref.default : "";
+      if (!["none", "mtp", "ptp", "midi", "rndis"].includes(next) || next === cur) return;
+      if (usbPref?.available !== true) return;
+      usbPrefPending = next;
+      renderAll();
+      void handleAction("apply-usb-pref");
       return;
     }
   });

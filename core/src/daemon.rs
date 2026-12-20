@@ -1278,6 +1278,20 @@ impl Daemon {
                     Err(e) => json!({"ok": false, "message": e}),
                 }
             }
+            "usb-pref" => match crate::usbpref::read_state() {
+                Ok(state) => json!({"ok": true, "message": "ok", "usbPref": state}),
+                Err(e) => json!({"ok": false, "message": e}),
+            },
+            "usb-default" => {
+                let raw = value.get("arg").and_then(Value::as_str).unwrap_or("");
+                match crate::usbpref::apply_mode(raw) {
+                    Ok(v) => {
+                        log_info(&format!("usb default preference set to {}", raw.trim()));
+                        v
+                    }
+                    Err(e) => json!({"ok": false, "message": e}),
+                }
+            }
             "adb-silent" => {
                 let raw = value.get("arg").and_then(Value::as_str).unwrap_or("");
                 let mode = match config::parse_adb_silent(raw) {
@@ -2351,6 +2365,8 @@ pub fn cli_command(cmd: &str, extra: Option<&str>) -> i32 {
         "engine-check" => (45_000, true),
         "restart" | "start" | "stop" | "enable" | "disable" | "toggle" | "lan-auto" | "lan-local" | "lan-tailscale" => (40_000, false),
         "web-ensure" | "web-restart" => (15_000, true),
+        "usb-pref" => (12_000, true),
+        "usb-default" => (18_000, false),
         "auth-url" => (15_000, true),
         "auth-open" | "auth-retry" | "auto-auth-on" | "auto-auth-off" | "adbd-on" | "adbd-off" | "adbd-port"
         | "adb-usb-on" | "adb-usb-off" | "adb-silent" | "migrate-state" | "shutdown" | "ping" => (20_000, false),

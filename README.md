@@ -35,6 +35,7 @@
 - **稳定与自愈**：SIGCHLD 事件驱动 + 10 s 健康巡查；tailscaled 崩溃 1–60 s 退避重启；web 面板自动拉起；Android 无 `/etc/resolv.conf` 时自动关闭 `accept-dns`，不再误报网络异常。
 - **旧状态复用**：首次启动自动复制旧 `kernelsu-tailscaled` 的 `tailscaled.state`，沿用原节点身份与 IP；旧数据不删，可回滚。
 - **维持 ADB 调试（可选，默认关闭）**：在 ADB 页开启后，守护让 adbd 固定在设定端口（默认 `5354`）TCP 监听；重启或系统停掉 adbd 后自动恢复（2–60 s 退避重试）；不写入密钥、不自动配对，首次连接仍由系统弹窗授权；关闭时清除端口并重启 adbd。
+- **默认 USB 配置（ADB 页）**：直接读写系统 `UsbDeviceManager` 的默认 USB 偏好（与开发者选项「默认 USB 配置」同一项，`svc usb setScreenUnlockedFunctions` / `UsbManager.setScreenUnlockedFunctions`），可选仅充电 / 文件传输 MTP / 照片传输 PTP / MIDI / USB 网络共享 RNDIS；由系统持久化并在插线解锁时应用，本模块不常驻轮询、不接管 configfs。
 - **USB 调试与静默授权（ADB 页）**：系统 USB 调试总开关（`adb_enabled`）；三段式静默 USB 调试 `off / privileged / all`——`privileged` 仅让经本模块 Tailscale 地址的连接免弹窗（USB 与局域网仍弹系统确认），`all` 关闭 adbd 密钥认证（高风险，仅建议临时使用）；默认 `off` 沿用系统 RSA 授权弹窗。
 - **隐藏登录助手**：默认无桌面图标、无最近任务；WebUI「打开登录助手」通过 root 显式启动；若 ROM 拦截后台拉起，会临时显示桌面图标兜底，打开后自动收起。
 
@@ -66,7 +67,7 @@
 
 - **状态**：结论卡 + 原因 + 主操作（打开面板 / 重启 / 登录 / 启动；有「重启服务」时旁边提供「禁用服务」——停止 Tailscale 服务并取消开机自启，之后可点「启动服务」恢复）、自动恢复登录卡（状态胶囊 + 总开关 + 重试 / 打开助手 / 浏览器登录）、连接信息（设备名、tailnet、在线节点、密钥到期、局域网模式、引擎版本）。
 - **引擎**：当前/内置/最新/待应用版本，检查更新、下载并校验、应用并重启、恢复内置引擎。
-- **ADB**：USB 调试总开关（`adb_enabled`）、三段式静默 USB 调试（点选即应用，无独立应用按钮；关闭 / 仅特权（Tailscale）/ 一律允许，危险模式仍有确认）、维持 ADB 调试（开关 / 端口 / 连接命令复制）。
+- **ADB**：USB 调试总开关（`adb_enabled`）、三段式静默 USB 调试（点选即应用，无独立应用按钮；关闭 / 仅特权（Tailscale）/ 一律允许，危险模式仍有确认）、默认 USB 配置（仅充电 / 文件传输 / 照片传输 / MIDI / 网络共享，点选即写入系统默认偏好）、维持 ADB 调试（开关 / 端口 / 连接命令复制）。
 - **设置**：局域网访问模式、详细诊断与日志（慢路径检查收在这里）、关于卡（版本、作者、支持开发亮色入口、GitHub、AGPL-3.0、致谢）。「支持开发」入口点开后是独立微信收款码弹层。页面服务控制已移除（重启/禁用服务在状态页主操作旁，禁用模块在 KernelSU 管理器中操作）。
 
 ## 命令与数据
@@ -83,6 +84,8 @@ $M adbd-on|adbd-off
 $M adbd-port <端口>  # 1024–65535；已开启时立即应用
 $M adb-usb-on|adb-usb-off        # 系统 USB 调试总开关（adb_enabled）
 $M adb-silent off|privileged|all # 静默调试三段：关闭 / 仅特权（Tailscale）/ 一律允许
+$M usb-pref        # 系统默认 USB 配置状态（JSON：default / current / connected）
+$M usb-default <none|mtp|ptp|midi|rndis> # 写入系统默认 USB 配置
 $M engine-status|engine-check|engine-prepare|engine-apply|engine-reset
 $M logs            # 脱敏日志（含 tun-bridge.log）
 $M diagnostics     # 详细诊断（慢路径）
@@ -159,8 +162,8 @@ SOCKS_LISTEN=127.0.0.1:1055
 ```sh
 # 依赖：Rust 1.100 + aarch64-linux-android target + Android NDK + JDK17 + Android build-tools + Node
 bash scripts/build.sh          # 产物 build/Tailscaled-Next-beta1004.zip
-(cd core && cargo test)        # Rust 单测 29 条（控制面 19 + 转发桥 7 + ADB 策略 3）
-node --test tests/*.test.mjs   # WebUI/模块/多提供方/DNS/隐藏/品牌/转发桥/adbd/USB 调试/自动恢复合并/ADB 页/标签平衡断言 37 条
+(cd core && cargo test)        # Rust 单测 32 条（控制面 19 + 转发桥 7 + ADB 策略 3 + 自动恢复计数 1 + 默认 USB 偏好 2）
+node --test tests/*.test.mjs   # WebUI/模块/多提供方/DNS/隐藏/品牌/转发桥/adbd/USB 调试/自动恢复合并/ADB 页/支持开发/标签平衡断言 41 条
 bash scripts/deploy.sh         # 热部署到 USB 设备（默认 HA2A00BA）
 bash scripts/rollback.sh       # 回滚到 kernelsu-tailscaled
 ```

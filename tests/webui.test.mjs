@@ -17,6 +17,7 @@ test("command whitelist is fixed and rooted at nextd", () => {
     "web-ensure", "web-restart", "auth-open", "auth-url", "auth-retry",
     "auto-auth-on", "auto-auth-off", "adbd-on", "adbd-off", "adbd-port",
     "adb-usb-on", "adb-usb-off", "adb-silent",
+    "usb-pref", "usb-default",
     "lan-auto", "lan-local", "lan-tailscale",
     "engine-status", "engine-check", "engine-prepare", "engine-apply", "engine-reset",
     "diagnostics", "logs",
@@ -221,6 +222,33 @@ test("auto-login switch is merged into the status page card", () => {
   assert.doesNotMatch(indexHtml, /service-actions/);
   assert.doesNotMatch(appJs, /service-actions/);
   assert.match(settingsPage, /详细诊断与日志/);
+});
+
+test("ADB page selects the system default USB configuration through UsbDeviceManager", () => {
+  const adbPage = (indexHtml.match(/<section id="page-adb"[\s\S]*?<\/section>/) || [""])[0];
+  assert.match(adbPage, /id="usb-pref-card"/);
+  assert.match(adbPage, /id="usb-pref-badge"/);
+  assert.match(adbPage, /id="usb-pref-options"[^>]*role="radiogroup"/);
+  for (const [mode, label] of [["none", "仅充电"], ["mtp", "文件传输"], ["ptp", "照片传输"], ["midi", "MIDI"], ["rndis", "网络共享"]]) {
+    assert.match(adbPage, new RegExp(`data-usb-pref="${mode}"[^>]*>${label}<`));
+  }
+  assert.match(adbPage, /id="usb-pref-hint"/);
+  assert.match(appJs, /COMMANDS\["usb-pref"\]/);
+  assert.match(appJs, /usbDefaultCommand\(usbPrefPending\)/);
+  assert.match(appJs, /apply-usb-pref/);
+  assert.match(appJs, /usbPrefLabel\(/);
+  assert.match(appJs, /tab === "adb"\).*loadUsbPref/);
+  assert.match(appJs, /UsbDeviceManager 持久化，无常驻轮询/);
+  assert.match(css, /\.usb-pref-options\b/);
+  assert.equal(logic.usbDefaultCommand("none"), `${logic.NEXTD} usb-default none`);
+  assert.equal(logic.usbDefaultCommand("mtp"), `${logic.NEXTD} usb-default mtp`);
+  for (const mode of ["ptp", "midi", "rndis"]) assert.equal(logic.usbDefaultCommand(mode), `${logic.NEXTD} usb-default ${mode}`);
+  assert.throws(() => logic.usbDefaultCommand("mtp;reboot"));
+  assert.throws(() => logic.usbDefaultCommand("ncm"));
+  assert.equal(logic.usbPrefLabel("none"), "仅充电");
+  assert.equal(logic.usbPrefLabel("mtp"), "文件传输（MTP）");
+  assert.equal(logic.usbPrefLabel("rndis"), "USB 网络共享（RNDIS）");
+  assert.equal(logic.usbPrefLabel("mtp+adb"), "文件传输（MTP） + USB 调试（ADB）");
 });
 
 test("ADB has its own page and home shows disable-service beside restart", () => {

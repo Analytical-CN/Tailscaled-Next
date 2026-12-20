@@ -3,36 +3,47 @@
 set -euo pipefail
 DEVKIT=${DEVKIT:-$HOME/Data/devkit}
 ADB=${ADB:-$DEVKIT/bin/adb}
+HERE=$(cd "$(dirname "$0")" && pwd)
 SERIAL=$1
 MOD=$2
 [ -d "$MOD" ] || { echo "build/module missing" >&2; exit 1; }
+HELPER="$HERE/deploy-device.sh"
+[ -f "$HELPER" ] || { echo "deploy helper missing: $HELPER" >&2; exit 1; }
 STAGE=/data/local/tmp/tsnext-stage
+DHELPER=/data/local/tmp/tsnext-deploy.sh
+DLOG=/data/local/tmp/tsnext-deploy.log
 
 "$ADB" -s "$SERIAL" shell "rm -rf $STAGE"
 "$ADB" -s "$SERIAL" push "$MOD" "$STAGE" >/dev/null
-"$ADB" -s "$SERIAL" shell "su -c '
-set -e
-OLD=/data/adb/modules/tailscaled-next
-LEGACY=/data/adb/modules/kernelsu-tailscaled
-if [ -x \"\$LEGACY/control.sh\" ]; then
-  sh \"\$LEGACY/control.sh\" stop >/dev/null 2>&1 || true
-  touch \"\$LEGACY/disable\"
-fi
-if [ -x \"\$OLD/bin/nextd\" ]; then \"\$OLD/bin/nextd\" shutdown >/dev/null 2>&1 || true; fi
-sleep 1.5
-mkdir -p \"\$OLD\"
-rm -rf \"\$OLD\"/*
-cp -a $STAGE/. \"\$OLD\"/
-chmod 0755 \"\$OLD/bin/\"* \"\$OLD\"/*.sh
-chmod 0644 \"\$OLD/module.prop\"
-chcon -R u:object_r:system_file:s0 \"\$OLD\" || true
-pm install -r \"\$OLD/auth/tailscaled-next-auth.apk\" >/dev/null 2>&1 || true
-pm grant com.analyticalcn.tailscalednext android.permission.POST_NOTIFICATIONS >/dev/null 2>&1 || true
-for op in START_FOREGROUND RUN_IN_BACKGROUND RUN_ANY_IN_BACKGROUND SYSTEM_ALERT_WINDOW WAKE_LOCK; do
-  appops set com.analyticalcn.tailscalednext \"\$op\" allow >/dev/null 2>&1 || true
+"$ADB" -s "$SERIAL" push "$HELPER" "$DHELPER" >/dev/null
+"$ADB" -s "$SERIAL" shell "su -c 'rm -f $DLOG; chmod 0755 $DHELPER; setsid sh $DHELPER $STAGE </dev/null >/dev/null 2>&1 & echo launched'" >/dev/null
+
+# The old daemon runs USB-silent cleanup (restarts adbd) and stops Tailscale
+# before the swap; detaching lets the device script finish even if this adb
+# transport drops, then we wait for its deploy-ok marker.
+i=0
+out=""
+while [ "$i" -lt 120 ]; do
+  state=$("$ADB" devices 2>/dev/null | awk -v s="$SERIAL" '$1==s{print $2;exit}')
+  if [ "$state" != "device" ]; then
+    if [[ "$SERIAL" == *:* ]]; then
+      "$ADB" connect "$SERIAL" >/dev/null 2>&1 || true
+    else
+      "$ADB" reconnect offline >/dev/null 2>&1 || true
+    fi
+  fi
+  out=$("$ADB" -s "$SERIAL" shell "su -c 'cat $DLOG 2>/dev/null'" 2>/dev/null | tr -d '\r' || true)
+  if printf '%s\n' "$out" | grep -q '^deploy-ok$'; then
+    "$ADB" -s "$SERIAL" shell "su -c 'rm -f $DHELPER $DLOG'" >/dev/null 2>&1 || true
+    echo deployed
+    exit 0
+  fi
+  if printf '%s\n' "$out" | grep -q '^deploy-failed'; then
+    printf '%s\n' "$out" >&2
+    exit 1
+  fi
+  i=$((i + 1))
+  sleep 0.5
 done
-cmd deviceidle whitelist +com.analyticalcn.tailscalednext >/dev/null 2>&1 || true
-rm -rf $STAGE
-\"\$OLD/bin/nextd\" boot >/dev/null 2>&1 || true
-echo deployed
-'"
+printf 'deploy timeout after %ss; log:\n%s\n' "$((i / 2))" "$out" >&2
+exit 1

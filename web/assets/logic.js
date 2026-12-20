@@ -21,6 +21,8 @@ export const COMMANDS = {
   "adb-usb-on": `${NEXTD} adb-usb-on`,
   "adb-usb-off": `${NEXTD} adb-usb-off`,
   "adb-silent": `${NEXTD} adb-silent`,
+  "usb-pref": `${NEXTD} usb-pref`,
+  "usb-default": `${NEXTD} usb-default`,
   "lan-auto": `${NEXTD} lan-auto`,
   "lan-local": `${NEXTD} lan-local`,
   "lan-tailscale": `${NEXTD} lan-tailscale`,
@@ -237,4 +239,31 @@ export function adbSilentHint(status) {
 export function adbSilentCommand(mode) {
   if (!["off", "privileged", "all"].includes(mode)) throw new Error("无效的静默调试模式");
   return `${COMMANDS["adb-silent"]} ${mode}`;
+}
+
+
+export function usbPrefLabel(mode) {
+  if (!mode) return "未知";
+  if (String(mode).includes("+")) return String(mode).split("+").map(usbPrefLabel).join(" + ");
+  switch (mode) {
+    case "none":
+      return "仅充电";
+    case "mtp":
+      return "文件传输（MTP）";
+    case "ptp":
+      return "照片传输（PTP）";
+    case "midi":
+      return "MIDI";
+    case "rndis":
+      return "USB 网络共享（RNDIS）";
+    case "adb":
+      return "USB 调试（ADB）";
+    default:
+      return String(mode);
+  }
+}
+
+export function usbDefaultCommand(mode) {
+  if (!["none", "mtp", "ptp", "midi", "rndis"].includes(mode)) throw new Error("无效的默认 USB 配置");
+  return `${COMMANDS["usb-default"]} ${mode}`;
 }

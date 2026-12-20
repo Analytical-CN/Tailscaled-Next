@@ -1,0 +1,35 @@
+#!/system/bin/sh
+# Device-side detach helper for `nextd` hot deploy. Started via setsid so the
+# swap survives adbd/tailscaled restarts triggered by the old daemon's cleanup.
+STAGE="$1"
+LOG=/data/local/tmp/tsnext-deploy.log
+OLD=/data/adb/modules/tailscaled-next
+LEGACY=/data/adb/modules/kernelsu-tailscaled
+exec >> "$LOG" 2>&1
+echo "begin"
+finish() {
+  rc=$?
+  if [ "$rc" -eq 0 ]; then echo "deploy-ok"; else echo "deploy-failed:$rc"; fi
+}
+trap finish EXIT
+set -e
+if [ -x "$LEGACY/control.sh" ]; then
+  sh "$LEGACY/control.sh" stop >/dev/null 2>&1 || true
+  touch "$LEGACY/disable"
+fi
+if [ -x "$OLD/bin/nextd" ]; then "$OLD/bin/nextd" shutdown >/dev/null 2>&1 || true; fi
+sleep 1.5
+mkdir -p "$OLD"
+rm -rf "$OLD"/*
+cp -a "$STAGE"/. "$OLD"/
+chmod 0755 "$OLD/bin/"* "$OLD"/*.sh
+chmod 0644 "$OLD/module.prop"
+chcon -R u:object_r:system_file:s0 "$OLD" || true
+pm install -r "$OLD/auth/tailscaled-next-auth.apk" >/dev/null 2>&1 || true
+pm grant com.analyticalcn.tailscalednext android.permission.POST_NOTIFICATIONS >/dev/null 2>&1 || true
+for op in START_FOREGROUND RUN_IN_BACKGROUND RUN_ANY_IN_BACKGROUND SYSTEM_ALERT_WINDOW WAKE_LOCK; do
+  appops set com.analyticalcn.tailscalednext "$op" allow >/dev/null 2>&1 || true
+done
+cmd deviceidle whitelist +com.analyticalcn.tailscalednext >/dev/null 2>&1 || true
+rm -rf "$STAGE"
+"$OLD/bin/nextd" boot >/dev/null 2>&1 || true
