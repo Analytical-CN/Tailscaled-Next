@@ -131,10 +131,10 @@
           <p class="muted small">插线解锁后系统自动采用的 USB 模式；与开发者选项「默认 USB 配置」为同一项，由系统 UsbDeviceManager 持久化。电池进入充电时通过内核 power_supply uevent 自动再应用一次配置，不常驻轮询。</p>
           <div id="usb-pref-options" class="segmented usb-pref-options" role="radiogroup" aria-label="默认 USB 配置">
             <button type="button" role="radio" data-usb-pref="none" aria-checked="false">仅充电</button>
-            <button type="button" role="radio" data-usb-pref="mtp" aria-checked="false">文件传输</button>
             <button type="button" role="radio" data-usb-pref="ptp" aria-checked="false">照片传输</button>
-            <button type="button" role="radio" data-usb-pref="midi" aria-checked="false">MIDI</button>
             <button type="button" role="radio" data-usb-pref="rndis" aria-checked="false">网络共享</button>
+            <button type="button" role="radio" data-usb-pref="midi" aria-checked="false">MIDI</button>
+            <button type="button" role="radio" data-usb-pref="mtp" aria-checked="false">文件传输</button>
           </div>
           <p id="usb-pref-hint" class="muted small"></p>
         </div>

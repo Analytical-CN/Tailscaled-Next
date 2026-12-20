@@ -2,6 +2,14 @@
 
 本文件记录 Tailscaled Next 的版本变更与升级注意事项。安装与使用说明见 [README](README.md)，适用范围与验证记录见 [docs/scope.md](docs/scope.md) 与 [docs/verification-beta1001.md](docs/verification-beta1001.md)。
 
+## beta1004-dev.7 — 2026-12-21
+
+默认 USB 配置选项顺序与分段控件视觉边界（dev 验证版，versionCode `100407`）：
+
+- ADB 页默认 USB 配置按钮顺序调整为：仅充电 / 照片传输 / 网络共享 / MIDI / 文件传输（按用户要求两次换位；文件传输落在最后一行整行）。
+- 统一 `.segmented` 分段选项样式，同类修复 LAN 模式与静默 USB 调试：每个选项独立卡片底 + `--seg-line` 1px 描边，容器改用 `--bg` 凹槽底；选中态改为 `--accent-soft` 底 + `--seg-active-fg` 文字 + `--seg-active-line` 1.5px 描边 + 内高光/阴影，暗色主题同步；按钮最小高度 44px，补 `:active` 缩放、`:focus-visible` 焦点环与 `prefers-reduced-motion` 禁用过渡。
+- 测试 Node 42 条（新增三组分段控件顺序与边界/对比度令牌断言）。
+
 ## beta1004-dev.6 — 2026-12-21
 
 默认 USB 配置增加充电事件驱动重应用（dev 验证版，versionCode `100406`）：

@@ -232,6 +232,8 @@ test("ADB page selects the system default USB configuration through UsbDeviceMan
   for (const [mode, label] of [["none", "仅充电"], ["mtp", "文件传输"], ["ptp", "照片传输"], ["midi", "MIDI"], ["rndis", "网络共享"]]) {
     assert.match(adbPage, new RegExp(`data-usb-pref="${mode}"[^>]*>${label}<`));
   }
+  const prefOrder = [...adbPage.matchAll(/data-usb-pref="([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(prefOrder, ["none", "ptp", "rndis", "midi", "mtp"]);
   assert.match(adbPage, /id="usb-pref-hint"/);
   assert.match(appJs, /COMMANDS\["usb-pref"\]/);
   assert.match(appJs, /usbDefaultCommand\(usbPrefPending\)/);
@@ -252,6 +254,29 @@ test("ADB page selects the system default USB configuration through UsbDeviceMan
   assert.equal(logic.usbPrefLabel("mtp"), "文件传输（MTP）");
   assert.equal(logic.usbPrefLabel("rndis"), "USB 网络共享（RNDIS）");
   assert.equal(logic.usbPrefLabel("mtp+adb"), "文件传输（MTP） + USB 调试（ADB）");
+});
+
+test("segmented option groups share visible boundaries and readable selected states", () => {
+  for (const [id, labels] of [
+    ["adb-silent-options", ["关闭", "仅特权（Tailscale）", "一律允许"]],
+    ["usb-pref-options", ["仅充电", "照片传输", "网络共享", "MIDI", "文件传输"]],
+    ["lan-options", ["自动", "本地优先", "Tailscale"]],
+  ]) {
+    const block = indexHtml.match(new RegExp(`<div id="${id}"[^>]*class="([^"]*segmented[^"]*)"[^>]*>([\\s\\S]*?)<\\/div>`));
+    assert.ok(block, `missing segmented group ${id}`);
+    assert.match(block[1], /\bsegmented\b/);
+    const order = [...block[2].matchAll(/role="radio"[^>]*>([^<]+)</g)].map((m) => m[1]);
+    assert.deepEqual(order, labels);
+  }
+  assert.match(css, /--seg-line: rgba\(15, 23, 42, 0\.18\)/);
+  assert.match(css, /--seg-line: rgba\(255, 255, 255, 0\.18\)/);
+  assert.match(css, /--seg-active-fg: #1d4ed8/);
+  assert.match(css, /--seg-active-fg: #8fc0ff/);
+  assert.match(css, /\.segmented button \{[^}]*background: var\(--card\);[^}]*box-shadow: inset 0 0 0 1px var\(--seg-line\)/);
+  assert.match(css, /\.segmented button\[aria-checked="true"\] \{[^}]*background: var\(--accent-soft\);[^}]*color: var\(--seg-active-fg\);[^}]*box-shadow: inset 0 0 0 1\.5px var\(--seg-active-line\)/);
+  assert.match(css, /\.segmented button:active:not\(:disabled\)/);
+  assert.match(css, /\.segmented button:focus-visible/);
+  assert.match(css, /prefers-reduced-motion: reduce[\s\S]*\.segmented button \{ transition: none; \}/);
 });
 
 test("ADB has its own page and home shows disable-service beside restart", () => {
