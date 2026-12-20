@@ -206,6 +206,7 @@ struct AuthState {
     last_error: String,
     last_attempt_at: u64,
     last_success_at: u64,
+    success_count: u64,
     cooldown_until: u64,
     helper_started_at: u64,
 }
@@ -218,6 +219,7 @@ impl Default for AuthState {
             last_error: String::new(),
             last_attempt_at: 0,
             last_success_at: 0,
+            success_count: 0,
             cooldown_until: 0,
             helper_started_at: 0,
         }
@@ -232,24 +234,30 @@ impl AuthState {
             "lastError": self.last_error,
             "lastAttemptAt": self.last_attempt_at,
             "lastSuccessAt": self.last_success_at,
+            "successCount": self.success_count,
             "cooldownUntil": self.cooldown_until,
             "helperStartedAt": self.helper_started_at,
         })
     }
-    fn load() -> AuthState {
+    fn from_json(v: &Value) -> AuthState {
         let mut st = AuthState::default();
+        st.state = v.get("state").and_then(Value::as_str).unwrap_or("idle").to_string();
+        st.attempts = v.get("attempts").and_then(Value::as_u64).unwrap_or(0) as u32;
+        st.last_error = v.get("lastError").and_then(Value::as_str).unwrap_or("").to_string();
+        st.last_attempt_at = v.get("lastAttemptAt").and_then(Value::as_u64).unwrap_or(0);
+        st.last_success_at = v.get("lastSuccessAt").and_then(Value::as_u64).unwrap_or(0);
+        st.success_count = v.get("successCount").and_then(Value::as_u64).unwrap_or(0);
+        st.cooldown_until = v.get("cooldownUntil").and_then(Value::as_u64).unwrap_or(0);
+        st.helper_started_at = v.get("helperStartedAt").and_then(Value::as_u64).unwrap_or(0);
+        st
+    }
+    fn load() -> AuthState {
         if let Ok(text) = fs::read_to_string(paths::auth_file()) {
             if let Ok(v) = serde_json::from_str::<Value>(&text) {
-                st.state = v.get("state").and_then(Value::as_str).unwrap_or("idle").to_string();
-                st.attempts = v.get("attempts").and_then(Value::as_u64).unwrap_or(0) as u32;
-                st.last_error = v.get("lastError").and_then(Value::as_str).unwrap_or("").to_string();
-                st.last_attempt_at = v.get("lastAttemptAt").and_then(Value::as_u64).unwrap_or(0);
-                st.last_success_at = v.get("lastSuccessAt").and_then(Value::as_u64).unwrap_or(0);
-                st.cooldown_until = v.get("cooldownUntil").and_then(Value::as_u64).unwrap_or(0);
-                st.helper_started_at = v.get("helperStartedAt").and_then(Value::as_u64).unwrap_or(0);
+                return AuthState::from_json(&v);
             }
         }
-        st
+        AuthState::default()
     }
 }
 
@@ -802,6 +810,8 @@ impl Daemon {
         self.auth.attempts = 0;
         self.auth.last_error.clear();
         self.auth.last_success_at = now;
+        self.auth.success_count = self.auth.success_count.saturating_add(1);
+        log_info(&format!("auto login success count: {}", self.auth.success_count));
         self.auth.cooldown_until = 0;
         self.auth.helper_started_at = 0;
         self.stop_helper();
@@ -2377,5 +2387,22 @@ pub fn cli_command(cmd: &str, extra: Option<&str>) -> i32 {
             eprintln!("{e}");
             1
         }
+    }
+}
+
+#[cfg(test)]
+mod auth_state_tests {
+    use super::*;
+
+    #[test]
+    fn auto_restore_success_counter_roundtrips() {
+        let mut st = AuthState::from_json(&json!({"lastSuccessAt": 100, "successCount": 4}));
+        assert_eq!(st.last_success_at, 100);
+        assert_eq!(st.success_count, 4);
+        st.success_count = st.success_count.saturating_add(1);
+        let saved = st.to_json();
+        assert_eq!(saved.get("successCount").and_then(Value::as_u64), Some(5));
+        assert_eq!(AuthState::from_json(&saved).success_count, 5);
+        assert_eq!(AuthState::from_json(&json!({})).success_count, 0);
     }
 }

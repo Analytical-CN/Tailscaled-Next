@@ -23,6 +23,9 @@ import {
 const $ = (id) => document.getElementById(id);
 const SNAP_KEY = "tsnext.snapshot.v1";
 const SNAP_MAX_AGE = 24 * 3600 * 1000;
+const DONATE_PROMPT_KEY = "tsnext.donatePrompt.v1";
+const DONATE_PROMPT_COUNT = 5;
+const DONATE_DEFAULT_LEAD = "如果 Tailscaled Next 对你有帮助，欢迎请作者喝杯咖啡。";
 
 let status = null;
 let engine = null;
@@ -194,7 +197,8 @@ function renderStatusPage() {
   } else if (auth.state === "failed" && auth.lastError) {
     authLine.textContent = `自动恢复未成功：${auth.lastError}`;
   } else if (auth.lastSuccessAt) {
-    authLine.textContent = `上次自动恢复成功：${formatTime(auth.lastSuccessAt)}。登录过期时会自动静默重连。`;
+    const count = Number(auth.successCount || 0);
+    authLine.textContent = `上次自动恢复成功：${formatTime(auth.lastSuccessAt)}${count > 0 ? ` · 累计 ${count} 次` : ""}。登录过期时会自动静默重连。`;
   } else {
     authLine.textContent = "登录过期时自动使用登录助手中保存的账户会话静默重连（支持 Microsoft / Google / GitHub）。首次使用请打开“Tailscaled Next 登录助手”应用完成一次登录（之后保持后台就绪即可）。";
   }
@@ -222,8 +226,10 @@ function renderStatusPage() {
   $("f-lan").textContent = lanLabel(status?.lanMode);
   $("f-engine").textContent = status?.engine?.current || "—";
 
-  $("version").textContent = status?.moduleVersion || "beta1003";
-  $("about-ver").textContent = `${status?.moduleVersion || "beta1003"} · by Analytical_CN`;
+  $("version").textContent = status?.moduleVersion || "beta1004";
+  $("about-ver").textContent = `${status?.moduleVersion || "beta1004"} · by Analytical_CN`;
+  const restoreCount = Number(auth.successCount || 0);
+  $("support-sub").textContent = restoreCount > 0 ? `已自动恢复登录 ${restoreCount} 次 · 自愿赞助` : "自愿赞助，不影响任何功能";
 }
 
 function renderEnginePage() {
@@ -367,6 +373,7 @@ function applyStatus(next) {
   }
   saveSnapshot(status);
   renderAll();
+  maybePromptDonate();
 }
 
 async function loadStatus(explicit = false, quiet = false) {
@@ -642,6 +649,28 @@ async function loadOutput(kind) {
   }
 }
 
+function setDonateOpen(open, leadText) {
+  const donateModal = $("donate-modal");
+  if (!donateModal) return;
+  if (open && typeof leadText === "string") $("donate-lead").textContent = leadText;
+  donateModal.hidden = !open;
+  document.body.style.overflow = open ? "hidden" : "";
+}
+
+function maybePromptDonate() {
+  const count = Number(status?.auth?.successCount || 0);
+  if (count < DONATE_PROMPT_COUNT) return;
+  let shown = null;
+  try {
+    shown = window.localStorage.getItem(DONATE_PROMPT_KEY);
+  } catch (_) {}
+  if (shown) return;
+  try {
+    window.localStorage.setItem(DONATE_PROMPT_KEY, String(count));
+  } catch (_) {}
+  setDonateOpen(true, `Tailscaled Next 已经帮你自动恢复登录 ${count} 次了。如果它确实帮到了你，欢迎请作者喝杯咖啡，谢谢。`);
+}
+
 function bindEvents() {
   $("refresh").addEventListener("click", () => loadStatus(true));
   document.querySelectorAll(".tab").forEach((tab) => {
@@ -701,23 +730,21 @@ function bindEvents() {
       }
     }
   });
-  // 支持开发收款码放大浮层
-  const donateModal = $("donate-modal");
-  const setDonateOpen = (open) => {
-    if (!donateModal) return;
-    donateModal.hidden = !open;
-    document.body.style.overflow = open ? "hidden" : "";
-  };
+  // 支持开发入口与弹层（含自动恢复满 5 次的自动弹出）
   document.addEventListener("click", (event) => {
     const trigger = event.target.closest("[data-donate]");
     if (trigger) {
-      setDonateOpen(trigger.dataset.donate === "open");
+      if (trigger.dataset.donate === "open") setDonateOpen(true, DONATE_DEFAULT_LEAD);
+      else setDonateOpen(false);
       return;
     }
+    const donateModal = $("donate-modal");
     if (donateModal && !donateModal.hidden && event.target === donateModal) setDonateOpen(false);
   });
   document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && donateModal && !donateModal.hidden) setDonateOpen(false);
+    if (event.key !== "Escape") return;
+    const donateModal = $("donate-modal");
+    if (donateModal && !donateModal.hidden) setDonateOpen(false);
   });
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") {
@@ -757,6 +784,7 @@ function boot() {
   } else {
     renderAll();
   }
+  maybePromptDonate();
   void loadStatus(false, true);
   startPolling();
 }

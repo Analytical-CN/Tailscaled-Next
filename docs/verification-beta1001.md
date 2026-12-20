@@ -382,3 +382,12 @@
 - 缺陷修复：上一轮换位的 `web/index.html` 存在多余/缺失 `</section>`（`#page-adb` 后两个闭合、`#page-settings` 未闭合），本轮已修正；Python `html.parser` 栈校验无错误/无未闭合。测试新增标签开闭计数断言防止复发。
 - 测试：Node 37/37（新增 2 条：标签平衡、收款码展示块/PNG/浮层交互与 CSS）；`node --check` 通过。
 - 限制：未做真机截图/点击验证；未实际扫码验证（二维码原图未改动，风险仅在显示尺寸：随手扫建议点图放大）。
+
+
+## 20. KernelSU 热安装协议（2026-12-20）
+
+- `customize.sh`：`KSU_HAS_HOT_INSTALL=true` 时导出 `MODULE_HOT_INSTALL_REQUEST=true`、`MODULE_HOT_RUN_SCRIPT=hotinstall.sh`，并以 `HOT_INSTALL=true` 跳过原有的活动目录镜像与 `nextd shutdown`；未检测到协议时行为不变。
+- `hotinstall.sh`：定位自身模块目录，依次 `nextd shutdown`、等待 `/data/adb/tailscaled-next/run/nextd.sock` 退出（最多 8 s）、对残留 PID `kill -9`、`nextd boot &` 启动新版本；无 `system/` 等仅开机生效内容。
+- 构建/测试：`scripts/build.sh` 拷贝并 `chmod 0755 hotinstall.sh`，纳入 `manifest.sha256`；Node 断言检查协议变量、3 处 `HOT_INSTALL` 门控、热脚本内容与可执行位。
+- 限制：真机 KernelSU 管理器内的热刷入流程未自动执行（需在管理器界面刷入）；已用 `sh -n` 校验脚本语法，并在 Y700 上手动执行 `hotinstall.sh` 验证停止旧守护并启动新版本。
+- 版本：`beta1004`，Release 资产 `Tailscaled-Next-beta1004.zip`。

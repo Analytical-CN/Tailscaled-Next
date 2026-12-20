@@ -1,0 +1,9 @@
+# 上传链 release 通道（规范 §8）。只提升 dev 验证过的产物，不重新构建。
+resolve-version
+verify-authorization
+verify-provenance
+git-sync
+release-upsert
+assets-upload
+verify-assets
+publish

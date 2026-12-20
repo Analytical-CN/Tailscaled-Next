@@ -8,10 +8,21 @@ if [ "$BOOTMODE" != true ]; then
 fi
 case "$ARCH" in
   arm64) ;;
-  *) abort "Tailscaled Next beta1003 supports arm64-v8a only" ;;
+  *) abort "Tailscaled Next beta1004 supports arm64-v8a only" ;;
 esac
 
-ui_print "- Installing Tailscaled Next beta1003 for arm64"
+# KernelSU hot-install protocol (YukiSU / SukiSU Ultra / compatible managers):
+# the module has no system/ or boot-only payload, so let the manager swap the
+# live directory and run hotinstall.sh right after installation.
+HOT_INSTALL=false
+if [ "$KSU_HAS_HOT_INSTALL" = "true" ]; then
+  export MODULE_HOT_INSTALL_REQUEST=true
+  export MODULE_HOT_RUN_SCRIPT=hotinstall.sh
+  HOT_INSTALL=true
+  ui_print "- Hot install requested (will restart the daemon without reboot)"
+fi
+
+ui_print "- Installing Tailscaled Next beta1004 for arm64"
 unzip -oq "$ZIPFILE" -x 'META-INF/*' -d "$MODPATH" || abort "Module extraction failed"
 [ -f "$MODPATH/manifest.sha256" ] || abort "Missing payload manifest"
 CHECK="$MODPATH/.manifest.check"
@@ -23,7 +34,7 @@ fi
 rm -f "$CHECK"
 
 chmod 0755 "$MODPATH/bin/nextd" "$MODPATH/bin/tailscale" "$MODPATH/bin/tailscaled" 2>/dev/null
-chmod 0755 "$MODPATH/control.sh" "$MODPATH/service.sh" "$MODPATH/action.sh" "$MODPATH/uninstall.sh" 2>/dev/null
+chmod 0755 "$MODPATH/control.sh" "$MODPATH/service.sh" "$MODPATH/action.sh" "$MODPATH/uninstall.sh" "$MODPATH/hotinstall.sh" 2>/dev/null
 chmod 0644 "$MODPATH/module.prop" 2>/dev/null
 
 # Stop and disable a legacy kernelsu-tailscaled runtime so only one identity owns the node key.
@@ -33,8 +44,10 @@ if [ -d "$LEGACY" ]; then
   sh "$LEGACY/control.sh" stop >/dev/null 2>&1 || true
   touch "$LEGACY/disable" 2>/dev/null || true
 fi
-# Stop an older Tailscaled Next runtime before replacing files.
-if [ -x /data/adb/modules/tailscaled-next/bin/nextd ]; then
+# Stop an older Tailscaled Next runtime before replacing files. With hot
+# install the old daemon keeps serving until hotinstall.sh retires it after
+# the manager swaps the live module directory.
+if [ "$HOT_INSTALL" != true ] && [ -x /data/adb/modules/tailscaled-next/bin/nextd ]; then
   /data/adb/modules/tailscaled-next/bin/nextd shutdown >/dev/null 2>&1 || true
 fi
 
@@ -49,13 +62,14 @@ if [ -f "$MODPATH/auth/tailscaled-next-auth.apk" ]; then
   cmd deviceidle whitelist +"$DEVKIT_PKG" >/dev/null 2>&1 || true
 fi
 
-# KernelSU installs from modules_update; also stage to the live path for immediate use.
+# Managers without the hot-install protocol stage into modules_update only;
+# mirror to the live path for immediate use as before.
 FINAL=/data/adb/modules/tailscaled-next
-if [ "$MODPATH" != "$FINAL" ] && [ -d /data/adb/modules ]; then
+if [ "$HOT_INSTALL" != true ] && [ "$MODPATH" != "$FINAL" ] && [ -d /data/adb/modules ]; then
   mkdir -p "$FINAL" || abort "Cannot create module directory"
   cp -a "$MODPATH"/. "$FINAL"/ || abort "Cannot stage module files"
   chmod 0755 "$FINAL/bin/nextd" "$FINAL/bin/tailscale" "$FINAL/bin/tailscaled" 2>/dev/null
-  chmod 0755 "$FINAL/control.sh" "$FINAL/service.sh" "$FINAL/action.sh" "$FINAL/uninstall.sh" 2>/dev/null
+  chmod 0755 "$FINAL/control.sh" "$FINAL/service.sh" "$FINAL/action.sh" "$FINAL/uninstall.sh" "$FINAL/hotinstall.sh" 2>/dev/null
   chmod 0644 "$FINAL/module.prop" 2>/dev/null
   if [ ! -f "$FINAL/disable" ] && [ -x "$FINAL/bin/nextd" ]; then
     "$FINAL/bin/nextd" boot >/dev/null 2>&1 &

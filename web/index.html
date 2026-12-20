@@ -17,7 +17,7 @@
         <div class="brand-text">
           <div class="brand-row">
             <strong>Tailscaled Next</strong>
-            <span id="version" class="version">beta1003</span>
+            <span id="version" class="version">beta1004</span>
             <span class="badge-rust" title="核心逻辑使用 Rust 编写">Rust</span>
           </div>
           <div class="brand-sub">作者 <b>Analytical_CN</b><span class="sep">·</span>无 VPN 图标的后台 Tailscale</div>
@@ -168,24 +168,13 @@
           <pre id="diag-output" class="output" hidden></pre>
         </div>
 
-        <section class="card donate-card" id="donate-card" aria-label="支持开发">
-          <span class="donate-badge">支持开发</span>
-          <h2 class="donate-title">喜欢就用微信支持一下</h2>
-          <p class="donate-sub">微信支付 · 收款方 Analytical(**字) · 自愿赞助，不影响任何功能</p>
-          <button type="button" class="donate-qr-btn" id="donate-qr-btn" data-donate="open" aria-label="放大微信收款码">
-            <img class="donate-qr" src="./assets/donate-wechat.png" alt="微信支付支持开发收款码（Analytical(**字)）" width="1308" height="1781" decoding="async" />
-            <span class="donate-zoom">点击放大</span>
-          </button>
-          <p class="donate-tip">用另一台设备扫码；或点图放大后截图，在微信「扫一扫 → 相册」识别</p>
-        </section>
-
         <section class="card about" id="about-card" aria-label="关于">
           <div class="about-hero">
             <div class="about-logo" aria-hidden="true">
               <svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v5c0 4.5-3 8.2-7 10-4-1.8-7-5.5-7-10V6l7-3z"/><path d="M9 12.2l2 2 4-4.2"/></svg>
             </div>
             <div class="about-title">Tailscaled Next</div>
-            <div class="about-ver" id="about-ver">beta1003 · by Analytical_CN</div>
+            <div class="about-ver" id="about-ver">beta1004 · by Analytical_CN</div>
             <div class="about-tag">Rust 核心 · 无 VPN 图标的 root Tailscale · 登录过期自动恢复</div>
           </div>
           <div class="about-group">
@@ -193,6 +182,13 @@
             <div class="about-item">
               <div class="t"><b>Analytical_CN</b><span>Rust 核心 · 守护进程 / 中文 WebUI / 登录助手</span></div>
             </div>
+            <button type="button" class="about-item support-entry" id="support-entry" data-donate="open" aria-label="支持开发">
+              <span class="support-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20.2S4 15.2 4 9.5A4.5 4.5 0 0 1 8.5 5c1.4 0 2.7.7 3.5 1.9.8-1.2 2.1-1.9 3.5-1.9A4.5 4.5 0 0 1 20 9.5c0 5.7-8 10.7-8 10.7Z"/></svg>
+              </span>
+              <div class="t"><b>支持开发</b><span id="support-sub">自愿赞助，不影响任何功能</span></div>
+              <span class="go" aria-hidden="true">›</span>
+            </button>
           </div>
           <div class="about-group">
             <div class="ag-t">项目信息</div>
@@ -239,10 +235,17 @@
       </button>
     </nav>
 
-    <div id="donate-modal" class="donate-modal" role="dialog" aria-modal="true" aria-label="支持开发收款码" hidden>
-      <button type="button" class="donate-close" data-donate="close" aria-label="关闭收款码">×</button>
-      <img src="./assets/donate-wechat.png" alt="微信支付支持开发收款码（Analytical(**字)）" width="1308" height="1781" decoding="async" />
-      <p class="donate-modal-tip">用另一台设备微信扫码；或截图后在微信「扫一扫 → 相册」识别</p>
+    <div id="donate-modal" class="donate-modal" role="dialog" aria-modal="true" aria-labelledby="donate-title" hidden>
+      <div class="donate-sheet">
+        <button type="button" class="donate-close" data-donate="close" aria-label="关闭支持开发">×</button>
+        <span class="donate-badge" id="donate-title">支持开发</span>
+        <p id="donate-lead" class="donate-lead">如果 Tailscaled Next 对你有帮助，欢迎请作者喝杯咖啡。</p>
+        <div class="donate-qr-wrap">
+          <img id="donate-qr" src="./assets/donate-wechat.png" alt="微信支付支持开发收款码（Analytical(**字)）" width="660" height="660" decoding="async" />
+        </div>
+        <p class="donate-modal-tip">微信扫一扫 · 或用另一台手机扫</p>
+        <p class="donate-note">纯属心意，不影响任何功能，也不影响更新与问题解答。</p>
+      </div>
     </div>
   </div>
   <script type="module" src="./assets/app.js"></script>

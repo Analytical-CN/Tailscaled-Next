@@ -2,6 +2,23 @@
 
 本文件记录 Tailscaled Next 的版本变更与升级注意事项。安装与使用说明见 [README](README.md)，适用范围与验证记录见 [docs/scope.md](docs/scope.md) 与 [docs/verification-beta1001.md](docs/verification-beta1001.md)。
 
+## beta1004-dev.3 — 2026-12-21
+
+支持开发入口与自动恢复计数（dev 验证版，versionCode `100403`）：
+
+- 关于卡内的「支持开发」收成亮绿色入口行（图标 + 标题 + 副标题，不再在设置页铺一张大收款码卡）；点开独立弹层显示微信收款码，保留微信绿提醒与「纯属心意，不影响任何功能」说明。
+- 二维码图片替换为 CurrentFish 关于页同款紧凑微信收款码（`web/assets/donate-wechat.png`，660×660 RGB PNG，md5 `acd96286e938ebe7c9eff34e6b0e1c20`），白底圆角容器适配暗色主题。
+- 守护 `auth.json` 新增 `successCount`（`status.auth.successCount`），每次自动恢复成功 +1；WebUI 累计显示成功次数，第 5 次成功后在面板自动弹出一次支持开发提示（「Tailscaled Next 已经帮你自动恢复登录 N 次了。如果它确实帮到了你，欢迎请作者喝杯咖啡，谢谢。」），同一浏览器只提示一次。
+- 发版链修复：`scripts/build.sh` 指向 `lib/build-impl.sh`；单元测试适配（Rust 30、Node 40）。
+
+## beta1004 — 2026-12-20
+
+新增 KernelSU 热安装协议支持（versionCode `1004`）：
+
+- `customize.sh`：安装器导出 `KSU_HAS_HOT_INSTALL=true`（YukiSU / SukiSU Ultra 等支持热安装的 KernelSU 分支）时导出 `MODULE_HOT_INSTALL_REQUEST=true` 与 `MODULE_HOT_RUN_SCRIPT=hotinstall.sh`；此时安装脚本不再手动拷贝到活动目录或提前启动守护，等管理器完成模块目录热切换后由 `hotinstall.sh` 接管。未导出该变量的安装器完全沿用原有流程（镜像到 `/data/adb/modules/tailscaled-next` 并立即 `nextd boot`）。
+- 新增 `hotinstall.sh`：热切换完成后停止旧 `nextd`（`nextd shutdown`，等待控制 socket 退出并兜底清理残留 PID），随后 `nextd boot` 启动新版本；模块没有 `system/` 等仅开机生效的内容，可立即生效、无需重启。
+- 构建：`scripts/build.sh` 随包分发并赋权 `hotinstall.sh`，纳入 `manifest.sha256`；测试新增热安装协议断言（Node 39）。
+
 ## beta1003 — 2026-12-20
 
 安装包修复版（versionCode `1003`），功能内容与 beta1002 相同，修正刷入时的完整性校验：

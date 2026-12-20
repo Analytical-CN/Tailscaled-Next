@@ -9,6 +9,7 @@ webroot-assets/auth.apk
 # never commit captured tokens, state or credentials
 temp/
 *.state
+.framework/
 
 # 上游引擎二进制不纳入源码仓库（由 scripts/build.sh 校验后使用）
 vendor/

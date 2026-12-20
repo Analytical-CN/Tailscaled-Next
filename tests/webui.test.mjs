@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -261,33 +262,56 @@ test("page section tags stay balanced", () => {
   assert.deepEqual(pages, ["status", "engine", "adb", "settings"]);
 });
 
-test("donate card is prominent and opens a zoomable WeChat QR overlay", () => {
+test("about card shows a compact bright support entry that opens the WeChat QR sheet", () => {
   const asset = path.join(ROOT, "web/assets/donate-wechat.png");
   assert.ok(fs.existsSync(asset), "missing donate QR asset");
   const buf = fs.readFileSync(asset);
   assert.deepEqual([...buf.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-  assert.ok(buf.length > 50_000 && buf.length < 600_000, `unexpected donate asset size ${buf.length}`);
+  assert.equal(buf.readUInt32BE(16), 660);
+  assert.equal(buf.readUInt32BE(20), 660);
+  assert.equal(crypto.createHash("md5").update(buf).digest("hex"), "acd96286e938ebe7c9eff34e6b0e1c20");
 
   const settings = indexHtml.slice(indexHtml.indexOf('id="page-settings"'), indexHtml.indexOf("</main>"));
-  const donateStart = settings.indexOf('id="donate-card"');
+  assert.doesNotMatch(settings, /id="donate-card"/);
+  assert.doesNotMatch(settings, /donate-qr-btn/);
   const aboutStart = settings.indexOf('id="about-card"');
-  assert.ok(donateStart > 0 && aboutStart > donateStart, "donate card should sit above the about card in settings");
-  const donate = settings.slice(donateStart, settings.indexOf("<section", donateStart + 10));
-  assert.match(donate, /支持开发/);
-  assert.match(donate, /微信支付/);
-  assert.match(donate, /Analytical\(\*\*字\)/);
-  assert.match(donate, /<img[^>]*src="\.\/assets\/donate-wechat\.png"[^>]*alt="[^"]*微信支付[^"]*收款码/);
-  assert.match(donate, /data-donate="open"/);
-  assert.doesNotMatch(donate, /https?:\/\//);
+  const supportStart = settings.indexOf('id="support-entry"');
+  assert.ok(aboutStart > 0 && supportStart > aboutStart, "support entry should live inside the about card");
+  const about = settings.slice(aboutStart);
+  assert.match(about, /<button[^>]*class="about-item support-entry"[^>]*id="support-entry"[^>]*data-donate="open"/);
+  assert.match(about, /支持开发/);
+  assert.match(about, /id="support-sub"/);
+  assert.doesNotMatch(about, /<img/);
+
   assert.match(indexHtml, /id="donate-modal"[^>]*role="dialog"[^>]*aria-modal="true"[^>]*hidden/);
   assert.ok(indexHtml.indexOf('id="donate-modal"') > indexHtml.indexOf("</main>"), "modal should live outside the tab panels");
-  assert.match(indexHtml, /class="donate-close"[^>]*data-donate="close"/);
+  assert.match(indexHtml, /class="donate-[^"]*"[^>]*data-donate="close"/);
+  assert.match(indexHtml, /id="donate-lead"/);
+  assert.match(indexHtml, /id="donate-qr"[^>]*src="\.\/assets\/donate-wechat\.png"[^>]*width="660" height="660"/);
   assert.match(appJs, /\[data-donate\]/);
-  assert.match(appJs, /setDonateOpen/);
-  assert.match(appJs, /event\.key === "Escape"/);
+  assert.match(appJs, /setDonateOpen\(true, DONATE_DEFAULT_LEAD\)/);
+  assert.match(appJs, /event\.key !== "Escape"/);
   assert.match(appJs, /document\.body\.style\.overflow/);
-  assert.match(css, /\.donate-card\b/);
+  assert.match(css, /\.support-entry\b/);
+  assert.match(css, /\.support-icon\b/);
+  assert.match(css, /\.donate-sheet\b/);
+  assert.match(css, /\.donate-qr-wrap\b/);
   assert.match(css, /\.donate-modal\[hidden\] \{ display: none; \}/);
-  assert.match(css, /\.donate-qr-btn\b/);
   assert.match(css, /#07c160/);
+});
+
+test("auto-restore counter triggers the support sheet once at five successes", () => {
+  assert.match(appJs, /DONATE_PROMPT_COUNT = 5/);
+  assert.match(appJs, /DONATE_PROMPT_KEY/);
+  assert.match(appJs, /auth\?\.successCount/);
+  assert.match(appJs, /count < DONATE_PROMPT_COUNT/);
+  assert.match(appJs, /localStorage\.getItem\(DONATE_PROMPT_KEY\)/);
+  assert.match(appJs, /localStorage\.setItem\(DONATE_PROMPT_KEY/);
+  assert.match(appJs, /Tailscaled Next 已经帮你自动恢复登录 \$\{count\} 次了/);
+  assert.match(appJs, /如果它确实帮到了你/);
+  assert.match(appJs, /谢谢/);
+  assert.match(appJs, /累计 \$\{count\} 次/);
+  assert.match(appJs, /已自动恢复登录 \$\{restoreCount\} 次/);
+  assert.match(appJs, /maybePromptDonate\(\);/);
+  assert.match(appJs, /function maybePromptDonate\(\)/);
 });

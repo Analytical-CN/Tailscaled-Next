@@ -101,7 +101,7 @@ pub fn module_version() -> String {
             return v.trim().to_string();
         }
     }
-    "beta1003".to_string()
+    "beta1004".to_string()
 }
 
 pub fn ensure_dirs() -> std::io::Result<()> {

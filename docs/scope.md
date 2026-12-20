@@ -1,6 +1,6 @@
-# Tailscaled Next beta1003 — 适用范围与验收条件（版本化）
+# Tailscaled Next beta1004 — 适用范围与验收条件（版本化）
 
-版本：`beta1003`（2026-12-20，基于 beta1001 的验证记录；新增用户空间转发桥、维持 ADB 调试、USB 调试与静默授权）。任何失败先对照本文判定。
+版本：`beta1004`（2026-12-20，基于 beta1001 的验证记录；新增用户空间转发桥、维持 ADB 调试、USB 调试与静默授权）。任何失败先对照本文判定。
 
 ## 1. 适用范围（已知支持与限制）
 
@@ -87,3 +87,7 @@
 - WebUI（2026-12-20 02:23）：四页签顺序调整为 状态 / 引擎 / ADB / 设置（ADB 在设置之前）。
 
 - WebUI（2026-12-20 03:05）：设置页关于卡上方内嵌支持作者开发的微信收款码图片（`web/assets/donate-wechat.png`，点击全屏放大；自愿赞助不影响功能）；同时修复上一轮页签换位遗留的 section 嵌套错误。
+
+- 热安装（2026-12-20）：支持 KernelSU 热安装协议。安装器导出 `KSU_HAS_HOT_INSTALL=true` 时，`customize.sh` 请求 `MODULE_HOT_INSTALL_REQUEST=true` / `MODULE_HOT_RUN_SCRIPT=hotinstall.sh`；管理器替换活动模块目录后运行 `hotinstall.sh` 停止旧 `nextd` 并启动新版本，无需重启。不导出该变量时保持原有手动镜像与启动流程。
+
+- WebUI（2026-12-21）：设置页大收款码卡收成关于卡内「支持开发」亮色入口；二维码换成 CurrentFish 关于页同款 660×660 紧凑图（`web/assets/donate-wechat.png`），点入口打开独立弹层；`status.auth.successCount` 记录自动恢复成功次数，第 5 次时 WebUI 自动弹出一次支持开发提示（`localStorage` 每浏览器只提示一次）。

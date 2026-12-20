@@ -303,6 +303,7 @@ pub fn collect() -> Value {
     let next_retry_in = (cooldown_until as i64 - now).max(0);
     let last_attempt_at = auth.get("lastAttemptAt").and_then(Value::as_u64).unwrap_or(0);
     let last_success_at = auth.get("lastSuccessAt").and_then(Value::as_u64).unwrap_or(0);
+    let success_count = auth.get("successCount").and_then(Value::as_u64).unwrap_or(0);
 
     let native = cfg.mode == "native";
     let tun_exists = if native { health::iface_exists(&cfg.tun_name) } else { true };
@@ -514,6 +515,7 @@ pub fn collect() -> Value {
             "lastError": auth_error,
             "lastAttemptAt": last_attempt_at,
             "lastSuccessAt": last_success_at,
+            "successCount": success_count,
             "nextRetryIn": next_retry_in,
         },
         "userspaceTun": {

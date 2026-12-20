@@ -8,14 +8,14 @@ import { fileURLToPath } from "node:url";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const MOD = path.join(ROOT, "build/module");
 
-test("module metadata matches Tailscaled Next beta1003 contract", () => {
+test("module metadata matches Tailscaled Next beta1004 contract", () => {
   const prop = fs.readFileSync(path.join(ROOT, "module.prop"), "utf8");
   const map = Object.fromEntries(
     prop.split("\n").filter((l) => l.includes("=")).map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]),
   );
   assert.equal(map.id, "tailscaled-next");
   assert.equal(map.name, "Tailscaled Next");
-  assert.equal(map.version, "beta1003");
+  assert.match(map.version, /^beta1004(?:-dev\.\d+)?$/);
   assert.equal(map.author, "Analytical_CN");
   assert.match(map.description, /Rust/);
   assert.ok(Number(map.versionCode) > 0);
@@ -27,7 +27,7 @@ test("built module tree contains runtime, webui, helper and engine", (t) => {
     return;
   }
   for (const rel of [
-    "module.prop", "service.sh", "action.sh", "uninstall.sh", "control.sh", "customize.sh",
+    "module.prop", "service.sh", "action.sh", "uninstall.sh", "control.sh", "customize.sh", "hotinstall.sh",
     "bin/nextd", "bin/tailscale", "bin/tailscaled", "engine-version",
     "webroot/index.html", "webroot/assets/app.js", "webroot/assets/logic.js", "webroot/assets/style.css",
     "auth/tailscaled-next-auth.apk",
@@ -57,7 +57,7 @@ test("built manifest verifies every payload file", (t) => {
     const actual = crypto.createHash("sha256").update(fs.readFileSync(path.join(MOD, rel))).digest("hex");
     assert.equal(actual, hash, `hash mismatch for ${rel}`);
   }
-  for (const required of ["bin/nextd", "bin/tailscaled", "webroot/index.html", "customize.sh", "manifest.sha256"]) {
+  for (const required of ["bin/nextd", "bin/tailscaled", "webroot/index.html", "customize.sh", "hotinstall.sh", "manifest.sha256"]) {
     // manifest itself is not listed by design
     if (required === "manifest.sha256") continue;
     assert.ok(listed.has(required), `not in manifest: ${required}`);
@@ -65,9 +65,27 @@ test("built manifest verifies every payload file", (t) => {
   assert.ok(!lines.some((l) => l.includes("META-INF/")), "manifest must not list META-INF files");
 });
 
+test("KernelSU hot-install protocol is requested when supported", () => {
+  const customize = read("customize.sh");
+  const hot = read("hotinstall.sh");
+  const build = read("lib/build-impl.sh");
+  assert.match(read("scripts/build.sh"), /lib\/build-impl\.sh/);
+  assert.match(customize, /KSU_HAS_HOT_INSTALL/);
+  assert.match(customize, /MODULE_HOT_INSTALL_REQUEST=true/);
+  assert.match(customize, /MODULE_HOT_RUN_SCRIPT=hotinstall\.sh/);
+  const gates = customize.match(/"\$HOT_INSTALL" != true/g) || [];
+  assert.ok(gates.length >= 2, `expected hot-install gates, got ${gates.length}`);
+  assert.match(hot, /"\$NEXTD" shutdown/);
+  assert.match(hot, /nextd\.sock/);
+  assert.match(hot, /"\$NEXTD" boot/);
+  assert.match(build, /hotinstall\.sh/);
+  assert.ok((fs.statSync(path.join(ROOT, "hotinstall.sh")).mode & 0o111) !== 0, "hotinstall.sh should be executable");
+  function read(p) { return fs.readFileSync(path.join(ROOT, p), "utf8"); }
+});
+
 test("installer verifies a META-INF-filtered copy of the manifest", () => {
   const customize = read("customize.sh");
-  const build = read("scripts/build.sh");
+  const build = read("lib/build-impl.sh");
   assert.match(customize, /grep -v 'META-INF\/' "\$MODPATH\/manifest\.sha256"/);
   assert.match(customize, /CHECK="\$MODPATH\/\.manifest\.check"/);
   assert.match(customize, /sha256sum -c "\$CHECK"/);
@@ -96,11 +114,12 @@ test("licensing and update channel are AGPL-3.0 with GitHub update.json", () => 
   const prop = read("module.prop");
   assert.match(prop, /updateJson=https:\/\/raw\.githubusercontent\.com\/Analytical-CN\/Tailscaled-Next\/main\/update\.json/);
   const upd = JSON.parse(read("update.json"));
-  assert.equal(upd.version, "beta1003");
-  assert.equal(upd.versionCode, 1003);
-  assert.equal(upd.zipUrl, "https://github.com/Analytical-CN/Tailscaled-Next/releases/download/beta1003/Tailscaled-Next-beta1003.zip");
+  assert.equal(upd.version, "beta1004");
+  assert.equal(upd.versionCode, 1004);
+  assert.equal(upd.zipUrl, "https://github.com/Analytical-CN/Tailscaled-Next/releases/download/beta1004/Tailscaled-Next-beta1004.zip");
   assert.match(upd.changelog, /^https:\/\/raw\.githubusercontent\.com\/Analytical-CN\/Tailscaled-Next\/main\/CHANGELOG\.md$/);
   const changelog = read("CHANGELOG.md");
+  assert.match(changelog, /## beta1004/);
   assert.match(changelog, /## beta1003/);
   assert.match(changelog, /## beta1002/);
   assert.match(changelog, /## beta1001/);

@@ -7,7 +7,7 @@
 **无 VPN 图标的 root Tailscale 模块。** Rust 控制面 + 中文 WebUI + 登录过期自动恢复。
 在 KernelSU / SukiSU 环境下直接以 root 运行 `tailscaled`（原生 TUN），不注册 `VpnService`，状态栏没有 VPN 图标；登录过期时自动使用登录助手里保存的会话静默重连；`MODE=userspace` 由自研 Rust 转发桥接管 TUN 与 SOCKS5。
 
-> 模块 ID：`tailscaled-next` · 版本：`beta1003` · 作者：[Analytical_CN](https://github.com/Analytical-CN) · 仅 arm64-v8a · [AGPL-3.0](LICENSE)
+> 模块 ID：`tailscaled-next` · 版本：`beta1004` · 作者：[Analytical_CN](https://github.com/Analytical-CN) · 仅 arm64-v8a · [AGPL-3.0](LICENSE)
 >
 > 如果这个项目对你有帮助，希望你能支持作者继续开发（见文末「支持开发」）。
 
@@ -28,7 +28,7 @@
 - **无 VPN 图标**：root 直接运行原生 TUN，`--tun=tailscale0`，不占系统 VPN 槽位。
 - **秒开 WebUI**：`status` p50 **11 ms**（旧模块 608 ms），`web-ensure` 9 ms，`web-restart` 40 ms；首屏先用本地快照绘制再刷新。
 - **结论式状态页**：直接显示「运行正常 / 登录已过期 / 正在自动恢复登录… / 网络连接异常 / 服务未运行」及原因；复杂检查收进「设置 → 详细诊断与日志」。
-- **登录过期自动静默恢复**：支持 **Microsoft / Google / GitHub**（Apple、Passkey 不参与自动点击）；按提供方顺序尝试，遇到密码/邮箱输入页自动切换下一个，不会代填凭据；失败退避重试，全部失败才提示手动登录。
+- **登录过期自动静默恢复**：支持 **Microsoft / Google / GitHub**（Apple、Passkey 不参与自动点击）；按提供方顺序尝试，遇到密码/邮箱输入页自动切换下一个，不会代填凭据；失败退避重试，全部失败才提示手动登录。每次恢复成功累计计数（`status.auth.successCount`），第 5 次成功后在 WebUI 自动弹出一次支持开发提示。
 - **手动更新引擎**：检查官方最新版本 → 下载并 SHA-256/版本校验 → 原子切换 → 失败自动回滚；可一键恢复内置兼容引擎。
 - **局域网模式**：`自动` / `本地优先` / `Tailscale` 三选一（依赖兼容引擎的 `KST_LOCAL_LAN_TUN` / `KST_LAN_MODE`）。
 - **用户空间模式可用（Rust 转发桥）**：`MODE=userspace` 时 `tailscaled` 以 `--tun=userspace-networking --socks5-server` 运行，自研 `nextd _tun-bridge` 子进程建 TUN、把 `100.64.0.0/10` 路由（table 52，rule 5270，metric 5）接进来并在本地转成 SOCKS5 连接；桥退出自动删路由/网卡，崩溃由 `nextd` 看门狗 1–60 s 退避重启；配置改动可热切换模式（守护重载并重启运行时）。
@@ -40,9 +40,9 @@
 
 ## 安装
 
-1. 从 [Releases](https://github.com/Analytical-CN/Tailscaled-Next/releases/latest) 下载 `Tailscaled-Next-beta1003.zip`。
+1. 从 [Releases](https://github.com/Analytical-CN/Tailscaled-Next/releases/latest) 下载 `Tailscaled-Next-beta1004.zip`。
 2. 在 KernelSU / SukiSU 管理器中刷入并重启（或直接用 `scripts/deploy.sh` 热部署到已连接设备）。
-3. 模块内置 `update.json` 更新通道，KernelSU 管理器可直接检查更新。
+3. 模块内置 `update.json` 更新通道，KernelSU 管理器可直接检查更新；支持 KernelSU 热安装协议（`KSU_HAS_HOT_INSTALL=true`，YukiSU / SukiSU Ultra 等）的管理器刷入后会立即切换模块并重启守护，无需重启设备。其它管理器仍走「镜像到活动目录 + 立即启动」流程。
 4. 旧 `kernelsu-tailscaled` 会被停止并标记 `disable`，其数据 `/data/adb/kernelsu-tailscaled` 保留；新数据在 `/data/adb/tailscaled-next`。
 
 ## 登录助手（自动恢复登录）
@@ -67,7 +67,7 @@
 - **状态**：结论卡 + 原因 + 主操作（打开面板 / 重启 / 登录 / 启动；有「重启服务」时旁边提供「禁用服务」——停止 Tailscale 服务并取消开机自启，之后可点「启动服务」恢复）、自动恢复登录卡（状态胶囊 + 总开关 + 重试 / 打开助手 / 浏览器登录）、连接信息（设备名、tailnet、在线节点、密钥到期、局域网模式、引擎版本）。
 - **引擎**：当前/内置/最新/待应用版本，检查更新、下载并校验、应用并重启、恢复内置引擎。
 - **ADB**：USB 调试总开关（`adb_enabled`）、三段式静默 USB 调试（点选即应用，无独立应用按钮；关闭 / 仅特权（Tailscale）/ 一律允许，危险模式仍有确认）、维持 ADB 调试（开关 / 端口 / 连接命令复制）。
-- **设置**：局域网访问模式、详细诊断与日志（慢路径检查收在这里）、关于卡（版本、作者、GitHub、AGPL-3.0、致谢）。页面服务控制已移除（重启/禁用服务在状态页主操作旁，禁用模块在 KernelSU 管理器中操作）。
+- **设置**：局域网访问模式、详细诊断与日志（慢路径检查收在这里）、关于卡（版本、作者、支持开发亮色入口、GitHub、AGPL-3.0、致谢）。「支持开发」入口点开后是独立微信收款码弹层。页面服务控制已移除（重启/禁用服务在状态页主操作旁，禁用模块在 KernelSU 管理器中操作）。
 
 ## 命令与数据
 
@@ -158,7 +158,7 @@ SOCKS_LISTEN=127.0.0.1:1055
 
 ```sh
 # 依赖：Rust 1.100 + aarch64-linux-android target + Android NDK + JDK17 + Android build-tools + Node
-bash scripts/build.sh          # 产物 build/Tailscaled-Next-beta1003.zip
+bash scripts/build.sh          # 产物 build/Tailscaled-Next-beta1004.zip
 (cd core && cargo test)        # Rust 单测 29 条（控制面 19 + 转发桥 7 + ADB 策略 3）
 node --test tests/*.test.mjs   # WebUI/模块/多提供方/DNS/隐藏/品牌/转发桥/adbd/USB 调试/自动恢复合并/ADB 页/标签平衡断言 37 条
 bash scripts/deploy.sh         # 热部署到 USB 设备（默认 HA2A00BA）
@@ -177,7 +177,7 @@ bash scripts/rollback.sh       # 回滚到 kernelsu-tailscaled
 
 ## 支持开发
 
-如果 Tailscaled Next 对你有帮助，希望你能支持作者继续开发和维护。WebUI 设置页提供了微信收款码（点按可放大），用另一台设备扫码，或放大后截图在微信「扫一扫 → 相册」识别即可。赞助完全自愿，不影响模块任何功能。
+如果 Tailscaled Next 对你有帮助，希望你能支持作者继续开发和维护。WebUI「设置 → 关于」卡里有一个亮绿色的「支持开发」入口，点开后是独立弹层与微信收款码，用另一台设备微信扫一扫即可。自动恢复登录每成功一次会计数，累计到第 5 次时面板会自动弹出一次支持开发提示。赞助完全自愿，不影响模块任何功能。
 
 ## 致谢
 
