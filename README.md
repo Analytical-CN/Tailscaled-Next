@@ -7,7 +7,7 @@
 **无 VPN 图标的 root Tailscale 模块。** Rust 控制面 + 中文 WebUI + 登录过期自动恢复。
 在 KernelSU / SukiSU 环境下直接以 root 运行 `tailscaled`（原生 TUN），不注册 `VpnService`，状态栏没有 VPN 图标；登录过期时自动使用登录助手里保存的会话静默重连；`MODE=userspace` 由自研 Rust 转发桥接管 TUN 与 SOCKS5。
 
-> 模块 ID：`tailscaled-next` · 版本：`beta1004` · 作者：[Analytical_CN](https://github.com/Analytical-CN) · 仅 arm64-v8a · [AGPL-3.0](LICENSE)
+> 模块 ID：`tailscaled-next` · 版本：`beta1005` · 作者：[Analytical_CN](https://github.com/Analytical-CN) · 仅 arm64-v8a · [AGPL-3.0](LICENSE)
 >
 > 如果这个项目对你有帮助，希望你能支持作者继续开发（见文末「支持开发」）。
 
@@ -41,7 +41,7 @@
 
 ## 安装
 
-1. 从 [Releases](https://github.com/Analytical-CN/Tailscaled-Next/releases/latest) 下载 `Tailscaled-Next-beta1004.zip`。
+1. 从 [Releases](https://github.com/Analytical-CN/Tailscaled-Next/releases/latest) 下载 `Tailscaled-Next-beta1005.zip`。
 2. 在 KernelSU / SukiSU 管理器中刷入并重启（或直接用 `scripts/deploy.sh` 热部署到已连接设备）。
 3. 模块内置 `update.json` 更新通道，KernelSU 管理器可直接检查更新；支持 KernelSU 热安装协议（`KSU_HAS_HOT_INSTALL=true`，YukiSU / SukiSU Ultra 等）的管理器刷入后会立即切换模块并重启守护，无需重启设备。其它管理器仍走「镜像到活动目录 + 立即启动」流程。
 4. 旧 `kernelsu-tailscaled` 会被停止并标记 `disable`，其数据 `/data/adb/kernelsu-tailscaled` 保留；新数据在 `/data/adb/tailscaled-next`。
@@ -165,7 +165,7 @@ SOCKS_LISTEN=127.0.0.1:1055
 
 ```sh
 # 依赖：Rust 1.100 + aarch64-linux-android target + Android NDK + JDK17 + Android build-tools + Node
-bash scripts/build.sh          # 产物 build/Tailscaled-Next-beta1004.zip
+bash scripts/build.sh          # 产物 build/Tailscaled-Next-beta1005.zip
 (cd core && cargo test)        # Rust 单测 37 条（控制面/生命周期/缓存/转发桥/ADB/USB/事件）
 node --test tests/*.test.mjs   # WebUI/模块/多提供方/DNS/隐藏/品牌/转发桥/adbd/USB 调试/自动恢复合并/ADB 页/支持开发/自适应轮询/标签平衡断言 43 条
 bash scripts/deploy.sh         # 热部署到 USB 设备（默认 HA2A00BA）

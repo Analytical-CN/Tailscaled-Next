@@ -2,6 +2,16 @@
 
 本文件记录 Tailscaled Next 的版本变更与升级注意事项。安装与使用说明见 [README](README.md)，适用范围与验证记录见 [docs/scope.md](docs/scope.md) 与 [docs/verification-beta1001.md](docs/verification-beta1001.md)。
 
+## beta1005 — 2026-12-21
+
+正式版（versionCode `100500`，由已验证的 dev `beta1004-dev.13` 产物提升；版本号按正式通道递增）：
+
+- **支持开发入口**：设置页关于卡内亮绿色「支持开发」入口，点开独立弹层显示 CurrentFish 关于页同款紧凑微信收款码（`web/assets/donate-wechat.png`，660×660）；自动恢复登录成功累计计数（`status.auth.successCount`），第 5 次时在 WebUI 自动弹出一次支持开发提示。
+- **默认 USB 配置（ADB 页）**：读写系统 `UsbDeviceManager` 默认 USB 偏好（仅充电 / 照片传输 / 网络共享 / MIDI / 文件传输），点选即写入 `svc usb setScreenUnlockedFunctions` 且持久化 `usbDefault`；充电时由 `NETLINK_KOBJECT_UEVENT`（power_supply battery/usb）事件驱动再应用一次；不常驻轮询或改写 configfs。
+- **WebUI**：统一 `.segmented` 分段控件独立边界与选中态（亮/暗主题对比度修正）；关于卡/支持入口、自适应轮询（稳态 12 s、重连/异常 2 s）。
+- **性能与重连**：`stop` 并发 SIGTERM 子进程（272→110 ms）；`restart` 275–295 ms；`nextd status` 慢探测 TTL 缓存 `run/probe-cache.json`（热态中位 37→12 ms；prefs 仅缓存状态字段）；守护稳态 60 s 窗 CPU ticks 25→9、syscr 19,283→269、`runtime.json` 仅变化时写入；tailscaled 启动 `TS_DISABLE_FEATURE=captiveportal` 跳过阻塞的 HTTP 门户探测，重连 `spawned tailscaled`→`Running` 由 7–9 s 降至 3 s（约 -60%）。
+- **发行说明**：Release 资产 `Tailscaled-Next-beta1005.zip` 由 dev 验证包仅替换 `module.prop` 与 `manifest.sha256` 再封装，其余成员逐字节一致；`update.json` 指向 `beta1005`（versionCode `100500`）；Rust 37 / Node 43 测试通过。
+
 ## beta1004-dev.13 — 2026-12-21
 
 重连实测与改动收敛（dev 验证版，versionCode `100413`）：

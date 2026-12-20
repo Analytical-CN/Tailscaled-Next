@@ -390,4 +390,4 @@
 - `hotinstall.sh`：定位自身模块目录，依次 `nextd shutdown`、等待 `/data/adb/tailscaled-next/run/nextd.sock` 退出（最多 8 s）、对残留 PID `kill -9`、`nextd boot &` 启动新版本；无 `system/` 等仅开机生效内容。
 - 构建/测试：`scripts/build.sh` 拷贝并 `chmod 0755 hotinstall.sh`，纳入 `manifest.sha256`；Node 断言检查协议变量、3 处 `HOT_INSTALL` 门控、热脚本内容与可执行位。
 - 限制：真机 KernelSU 管理器内的热刷入流程未自动执行（需在管理器界面刷入）；已用 `sh -n` 校验脚本语法，并在 Y700 上手动执行 `hotinstall.sh` 验证停止旧守护并启动新版本。
-- 版本：`beta1004`，Release 资产 `Tailscaled-Next-beta1004.zip`。
+- 版本：`beta1005`，Release 资产 `Tailscaled-Next-beta1005.zip`。

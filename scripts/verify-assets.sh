@@ -15,7 +15,16 @@ API="https://api.github.com/repos/$REPO"
 curl -fsS -H "Authorization: token $TOKEN" -H "Accept: application/vnd.github+json" \
   "$API/releases/$RID" > "$FW_DIR/release.json" 2>> "$FW_DIR/behavior.log" || die "verify-assets 拉取失败" 30
 
-WANT_SHA=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["sha256"])' "$MANIFEST")
+SRC_JSON="$MANIFEST"
+if [ "$FRAMEWORK_CHANNEL" = release ] && [ -s "$FW_DIR/release-source.json" ]; then
+  SRC_JSON="$FW_DIR/release-source.json"
+fi
+WANT_SHA=$(python3 - "$SRC_JSON" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+print(d.get("releaseSha256") or d.get("sha256", ""))
+PY
+)
 python3 - "$FW_DIR/release.json" "$ZIP_NAME" "$WANT_SHA" <<'PY' || die "verify-assets 哈希不匹配" 40
 import json, sys
 d = json.load(open(sys.argv[1], encoding="utf-8"))
