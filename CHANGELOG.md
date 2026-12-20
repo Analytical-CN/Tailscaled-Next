@@ -2,6 +2,14 @@
 
 本文件记录 Tailscaled Next 的版本变更与升级注意事项。安装与使用说明见 [README](README.md)，适用范围与验证记录见 [docs/scope.md](docs/scope.md) 与 [docs/verification-beta1001.md](docs/verification-beta1001.md)。
 
+## beta1004-dev.12 — 2026-12-21
+
+重连恢复加速：关闭会拖慢 netcheck 的 captive-portal 探测 + pidfd 事件驱动子进程退出（dev 验证版，versionCode `100412`）：
+
+- `spawn_tailscaled` 的 `service_env` 增加 `TS_DISABLE_FEATURE=captiveportal`：关闭 Tailscale 的 captive-portal 特性及其 netcheck 钩子——该钩子在每次完整 netcheck 里执行 `GET http://controlplane.tailscale.com/generate_204` 并阻塞在 `<-captivePortalDone` 后才完成报告，`Starting -> Running` 会被它多拖数秒；本模块不使用 Tailscale 的门户告警，系统连通性检查保留。
+- `core/src/daemon.rs`：对 tailscaled / web / tun_bridge / adb_proxy 子进程调用 `pidfd_open` 并把 pidfd 加入主循环 `poll` 集合；子进程意外退出时立刻唤醒（`check_children` + 立即 `tick` 调度重启），不再等下一个 10 s 稳态健康巡查；内核不支持 pidfd_open 时保持原 tick 回收路径。停止/回收时关闭对应 pidfd。
+- 测试 Rust 38 条（新增 pidfd 子进程退出/降级用例）。
+
 ## beta1004-dev.11 — 2026-12-21
 
 修正 probe 缓存内容并完成优化实测（dev 验证版，versionCode `100411`）：
