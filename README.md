@@ -32,7 +32,7 @@
 - **手动更新引擎**：检查官方最新版本 → 下载并 SHA-256/版本校验 → 原子切换 → 失败自动回滚；可一键恢复内置兼容引擎。
 - **局域网模式**：`自动` / `本地优先` / `Tailscale` 三选一（依赖兼容引擎的 `KST_LOCAL_LAN_TUN` / `KST_LAN_MODE`）。
 - **用户空间模式可用（Rust 转发桥）**：`MODE=userspace` 时 `tailscaled` 以 `--tun=userspace-networking --socks5-server` 运行，自研 `nextd _tun-bridge` 子进程建 TUN、把 `100.64.0.0/10` 路由（table 52，rule 5270，metric 5）接进来并在本地转成 SOCKS5 连接；桥退出自动删路由/网卡，崩溃由 `nextd` 看门狗 1–60 s 退避重启；配置改动可热切换模式（守护重载并重启运行时）。
-- **稳定与自愈**：SIGCHLD 事件驱动 + 健康巡查（稳态 10 s，重启/登录恢复等过渡态 1 s）；tailscaled / web / 转发桥 / 静默 ADB 代理的子进程退出用 **pidfd 加入 poll**，崩溃即时回收并安排退避重启（内核不支持 pidfd_open 时退回 tick 回收）；tailscaled 启动带 `TS_DISABLE_FEATURE=captiveportal`，跳过每次完整 netcheck 里阻塞 `Starting → Running` 的 HTTP 门户探测（不使用 Tailscale 的门户告警）；tailscaled 崩溃 1–60 s 退避重启；web 面板自动拉起；Android 无 `/etc/resolv.conf` 时自动关闭 `accept-dns`，不再误报网络异常。服务停止并发执行（全部子进程先 SIGTERM 再统一等待），重启命令约 0.3 s 内返回。
+- **稳定与自愈**：SIGCHLD 事件驱动 + 健康巡查（稳态 10 s，重启/登录恢复等过渡态 1 s）；tailscaled 启动带 `TS_DISABLE_FEATURE=captiveportal`，跳过每次完整 netcheck 里阻塞 `Starting → Running` 的 HTTP 门户探测（不使用 Tailscale 的门户告警）；tailscaled 崩溃 1–60 s 退避重启；web 面板自动拉起；Android 无 `/etc/resolv.conf` 时自动关闭 `accept-dns`，不再误报网络异常。服务停止并发执行（全部子进程先 SIGTERM 再统一等待），重启命令约 0.3 s 内返回。
 - **旧状态复用**：首次启动自动复制旧 `kernelsu-tailscaled` 的 `tailscaled.state`，沿用原节点身份与 IP；旧数据不删，可回滚。
 - **维持 ADB 调试（可选，默认关闭）**：在 ADB 页开启后，守护让 adbd 固定在设定端口（默认 `5354`）TCP 监听；重启或系统停掉 adbd 后自动恢复（2–60 s 退避重试）；不写入密钥、不自动配对，首次连接仍由系统弹窗授权；关闭时清除端口并重启 adbd。
 - **默认 USB 配置（ADB 页）**：直接读写系统 `UsbDeviceManager` 的默认 USB 偏好（与开发者选项「默认 USB 配置」同一项，`svc usb setScreenUnlockedFunctions` / `UsbManager.setScreenUnlockedFunctions`），可选仅充电 / 文件传输 MTP / 照片传输 PTP / MIDI / USB 网络共享 RNDIS（所选值同时保存到 `next-settings.json` 的 `usbDefault`）；由系统持久化并在插线解锁时应用；守护用 `NETLINK_KOBJECT_UEVENT` 监听 `power_supply` 的 battery/usb 事件，电池进入 `Charging` 时自动再应用一次已保存配置。本模块不常驻轮询、不接管 configfs。
@@ -151,6 +151,8 @@ SOCKS_LISTEN=127.0.0.1:1055
 
 **服务重启 / 重连感知 / 稳态（2026-12-21，dev.8–dev.11，Y700 同机有限样本）**：`stop` 272→110–111 ms（并发 SIGTERM 全部子进程）；`restart` 295→270–295 ms 中位 271 ms（-8%，未达明显线；剩余主要是 tailscaled 自身 Go 启动 159–204 ms）；`status` 热态中位 37→12 ms（冷态 39 ms，TTL 缓存 `run/probe-cache.json` 免去每次 fork `settings`）；守护 60 s 空载窗 CPU 25→9 ticks、syscr 19,283→269、`runtime.json` 从每 10 s 重写变为 0 次；重连检测（tailscaled 切到 `Running` → 守护记录）由 2 s 降到同秒（≤1 s），WebUI 非稳态轮询 6→2 s、稳态 6→12 s。实际 tailscaled 控制面握手仍约 7–9 s（引擎内部未改）；60 s 单窗非 30 min 长跑，自动恢复登录与真机画面未端到端实测。
 
+**重连本身（2026-12-21，dev.12–dev.13，Y700 同机）**：tailscaled 启动默认 `TS_DISABLE_FEATURE=captiveportal`，跳过 netcheck 里阻塞报告的 HTTP `generate_204` 门户探测（不使用 Tailscale 门户告警）。3 次 `restart` 从 `spawned tailscaled` 到 `backend -> Running` 均为 3 s（实测 19:09:25→28、19:09:30→33、19:09:34→37），改前同日基线为 7–9 s（18:34:05→14、18:35:07→16、18:41:04→13、18:43:31→38、18:48:53→18:49:01），约 **-60%**；`Starting -> Running` 在同一秒完成，日志无 `DetectCaptivePortal`、extensions 不含 captiveportal。剩余约 2 s 为控制面 TLS/RegisterReq/netmap RTT、159–212 ms 为引擎就绪。强制 `kill -9 tailscaled`：同秒记录退出、1 s 后重启、4 s 回到 Running（原有 SIGCHLD 路径，未变；dev.12 曾试探 pidfd 属重复机制，dev.13 已移除）。
+
 用户空间转发桥（`MODE=userspace`）空闲稳态：30 s 采样 CPU ticks **0**、自愿上下文切换 **0**（优化前同条件 14 ticks / 5835 次），常驻内存约 4.5 MB；真实 tailscaled 下 TCP 与 UDP 均通过（DERP 中继路径吞吐波动大，不作数据面结论）。完整证据与限制见 [docs/verification-beta1001.md](docs/verification-beta1001.md)。
 
 **转发桥瓶颈修复与复测（2026-12-19 晚–20 凌晨，`nextd _tun-bridge`）**：修复主循环在 smoltcp 可推进状态（待喂数据/待排空/CloseWait/Closed/TimeWait）下仍休眠到 60 s 定时器、应用侧 FIN 未半关闭上游 SOCKS 连接、TUN 写队列满时静默丢包，以及 SOCKS 写线程消费数据后不唤醒主循环导致上传在 32 KB 窗口边界停等 ~200 ms 四处缺陷。Y700 隔离基准（本机 TUN + 本机 SOCKS5，`performance` 调频，32 MiB 单流，n=24/方向）：下载中位 **0.170 s（约 189 MB/s，桥 CPU 17 ticks/32 MiB）**，上传中位 **0.048 s（约 667 MB/s，最大 0.057 s，0/24 超过 0.1 s）**；修复前上传 p75 0.257 s、最大 0.727 s（6/16 超过 0.1 s，窗口停在 528 B 等对端探针）。缓冲扫描（8/16/32/64/128 KB，每档 n=16 交错分块）显示下载中位 144→161→192→213→218 MB/s、上传中位 26→194→653→800→877 MB/s，属本地隔离上限而非端到端瓶颈。simpleperf（带符号构建）：桥进程 70–80% 周期在 kernel、24%/9% 在 libc，nextd 用户态仅 5.9%/11.3%（其中 smoltcp 校验和 3.4%/8.0%）；真实 tailscaled 端到端本轮因 DERP 中继（`hkg` 323–459 ms）无法取得有效吞吐，仅完成 userspace 模式功能性验证（`status=ok / userspaceTun.running=true`，经真实 tailscaled SOCKS 的 HTTP ping 返回 200，0.193 s；随后已恢复 native 模式）。完整证据见 [docs/verification-beta1001.md](docs/verification-beta1001.md) §14。
@@ -164,7 +166,7 @@ SOCKS_LISTEN=127.0.0.1:1055
 ```sh
 # 依赖：Rust 1.100 + aarch64-linux-android target + Android NDK + JDK17 + Android build-tools + Node
 bash scripts/build.sh          # 产物 build/Tailscaled-Next-beta1004.zip
-(cd core && cargo test)        # Rust 单测 38 条（控制面/生命周期/缓存/转发桥/ADB/USB/事件/pidfd）
+(cd core && cargo test)        # Rust 单测 37 条（控制面/生命周期/缓存/转发桥/ADB/USB/事件）
 node --test tests/*.test.mjs   # WebUI/模块/多提供方/DNS/隐藏/品牌/转发桥/adbd/USB 调试/自动恢复合并/ADB 页/支持开发/自适应轮询/标签平衡断言 43 条
 bash scripts/deploy.sh         # 热部署到 USB 设备（默认 HA2A00BA）
 bash scripts/rollback.sh       # 回滚到 kernelsu-tailscaled

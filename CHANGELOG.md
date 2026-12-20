@@ -2,6 +2,15 @@
 
 本文件记录 Tailscaled Next 的版本变更与升级注意事项。安装与使用说明见 [README](README.md)，适用范围与验证记录见 [docs/scope.md](docs/scope.md) 与 [docs/verification-beta1001.md](docs/verification-beta1001.md)。
 
+## beta1004-dev.13 — 2026-12-21
+
+重连实测与改动收敛（dev 验证版，versionCode `100413`）：
+
+- 复测 dev.12 的 pidfd 监听：守护原有 SIGCHLD 处理已通过信号管道在子进程退出时唤醒并立即执行 `check_children`；`kill -9 tailscaled` 实测同秒记录退出、1 s 后重启、4 s 回到 Running。pidfd 属重复机制且无额外收益，本版移除 `core/src/daemon.rs` 的 pidfd 字段/poll/单测，仅保留 `TS_DISABLE_FEATURE=captiveportal`。
+- 重连恢复实测（Y700 TB322FC / Android 16，同机）：3 次 `restart` 的 `spawned tailscaled`→`backend -> Running` 均为 3 s（19:09:25→28、19:09:30→33、19:09:34→37）；改前同日基线 7–9 s（18:34:05→14、18:35:07→16、18:41:04→13、18:43:31→38、18:48:53→18:49:01），约 **-60%**。tailscaled 日志 `Starting -> Running` 同秒完成、无 `DetectCaptivePortal`、`active extensions` 不含 captiveportal；剩余约 2 s 为控制面 TLS/RegisterReq/netmap RTT，159–212 ms 为引擎就绪。
+- 60 s 稳态窗（dev.12，含 pidfd 结构）：CPU ticks +10、syscr +252、wchar +0，与 dev.11（+9 ticks / +269）同量级；移除 pidfd 后结构回到 dev.11，无轮询或预算变化。
+- 测试 Rust 37、Node 43。
+
 ## beta1004-dev.12 — 2026-12-21
 
 重连恢复加速：关闭会拖慢 netcheck 的 captive-portal 探测 + pidfd 事件驱动子进程退出（dev 验证版，versionCode `100412`）：

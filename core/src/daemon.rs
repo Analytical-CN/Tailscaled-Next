@@ -176,26 +176,6 @@ fn stop_children_parallel(children: Vec<(Child, u64)>) {
     }
 }
 
-/// Open a pidfd for a child so exit becomes a poll event (Linux >= 5.3).
-/// Returns -1 when the kernel rejects pidfd_open; callers degrade to the
-/// existing tick-based try_wait reaping.
-fn watch_pid(pid: i32) -> i32 {
-    if pid <= 0 {
-        return -1;
-    }
-    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) } as i32;
-    if fd >= 0 { fd } else { -1 }
-}
-
-fn close_watch(fd: &mut i32) {
-    if *fd >= 0 {
-        unsafe {
-            libc::close(*fd);
-        }
-        *fd = -1;
-    }
-}
-
 fn escape_self_cgroup() {
     let pid = std::process::id().to_string();
     let needs_escape = fs::read_to_string("/proc/self/cgroup")
@@ -374,14 +354,6 @@ struct Daemon {
     last_dns_check_at: u64,
     /// (installed, at) cache for the login helper package scan.
     helper_cache: Option<(bool, u64)>,
-    /// pidfd watch descriptors for managed children (-1 when pidfd_open is
-    /// unavailable or no child is running). Kept in the poll set so an
-    /// unexpected exit wakes the loop immediately instead of waiting for the
-    /// next 10 s health tick.
-    tail_watch: i32,
-    web_watch: i32,
-    tun_watch: i32,
-    proxy_watch: i32,
 }
 
 impl Daemon {
@@ -496,8 +468,6 @@ impl Daemon {
             self.tailscaled_pid, self.cfg.mode, eng.version
         ));
         self.tailscaled = Some(child);
-        close_watch(&mut self.tail_watch);
-        self.tail_watch = watch_pid(self.tailscaled_pid);
         self.daemon_started_at = util::now_secs();
         self.next_restart_at = 0;
         if self.wait_ready(6000) {
@@ -562,7 +532,6 @@ impl Daemon {
         if let Some(mut child) = self.tailscaled.take() {
             stop_child(&mut child, 2500);
         }
-        close_watch(&mut self.tail_watch);
         self.tailscaled_pid = 0;
         let _ = fs::remove_file(paths::socket_file());
     }
@@ -576,7 +545,6 @@ impl Daemon {
             if let Ok(Some(_)) = child.try_wait() {
                 self.web = None;
                 self.web_pid = 0;
-                close_watch(&mut self.web_watch);
             }
         }
         let eng = engine::select()?;
@@ -594,8 +562,6 @@ impl Daemon {
         }
         self.web_pid = child.id() as i32;
         self.web = Some(child);
-        close_watch(&mut self.web_watch);
-        self.web_watch = watch_pid(self.web_pid);
         let deadline = Instant::now() + Duration::from_millis(3000);
         loop {
             if health::tcp_listening(self.cfg.web_port()) {
@@ -621,7 +587,6 @@ impl Daemon {
         if let Some(mut c) = self.web.take() {
             stop_child(&mut c, 1000);
         }
-        close_watch(&mut self.web_watch);
         self.web_pid = 0;
     }
 
@@ -635,7 +600,6 @@ impl Daemon {
             if let Ok(Some(_)) = c.try_wait() {
                 self.tun_bridge = None;
                 self.tun_bridge_pid = 0;
-                close_watch(&mut self.tun_watch);
             }
         }
         if self.tun_bridge.is_some() {
@@ -658,8 +622,6 @@ impl Daemon {
         }
         self.tun_bridge_pid = child.id() as i32;
         self.tun_bridge = Some(child);
-        close_watch(&mut self.tun_watch);
-        self.tun_watch = watch_pid(self.tun_bridge_pid);
         self.tun_bridge_args = Self::bridge_key(&self.cfg);
         let deadline = Instant::now() + Duration::from_millis(3000);
         loop {
@@ -695,7 +657,6 @@ impl Daemon {
         if let Some(mut c) = self.tun_bridge.take() {
             stop_child(&mut c, 900);
         }
-        close_watch(&mut self.tun_watch);
         self.tun_bridge_pid = 0;
     }
 
@@ -717,9 +678,6 @@ impl Daemon {
         self.web_pid = 0;
         self.tun_bridge_pid = 0;
         self.tailscaled_pid = 0;
-        close_watch(&mut self.web_watch);
-        close_watch(&mut self.tun_watch);
-        close_watch(&mut self.tail_watch);
         stop_children_parallel(children);
         let _ = fs::remove_file(paths::socket_file());
     }
@@ -1682,7 +1640,6 @@ impl Daemon {
         if let Some(mut c) = self.adb_proxy.take() {
             stop_child(&mut c, 800);
         }
-        close_watch(&mut self.proxy_watch);
         self.adb_proxy_pid = 0;
         self.adb_proxy_port = 0;
         self.adb_proxy_backend = 0;
@@ -1707,8 +1664,6 @@ impl Daemon {
         let child = cmd.spawn().map_err(|e| format!("启动静默 ADB 代理失败：{e}"))?;
         self.adb_proxy_pid = child.id() as i32;
         self.adb_proxy = Some(child);
-        close_watch(&mut self.proxy_watch);
-        self.proxy_watch = watch_pid(self.adb_proxy_pid);
         self.adb_proxy_port = listen;
         self.adb_proxy_backend = backend;
         for _ in 0..40 {
@@ -1721,7 +1676,6 @@ impl Daemon {
                     self.adb_proxy_pid = 0;
                     self.adb_proxy_port = 0;
                     self.adb_proxy_backend = 0;
-                    close_watch(&mut self.proxy_watch);
                     return Err("静默 ADB 代理启动后立即退出".into());
                 }
             }
@@ -2064,7 +2018,6 @@ impl Daemon {
                     log_error(&format!("tailscaled exited unexpectedly ({st})"));
                     self.tailscaled = None;
                     self.tailscaled_pid = 0;
-                    close_watch(&mut self.tail_watch);
                     self.lifecycle = "failed".into();
                     self.next_restart_at = now + self.backoff_secs.max(1);
                     self.write_runtime();
@@ -2077,7 +2030,6 @@ impl Daemon {
             if let Ok(Some(_)) = child.try_wait() {
                 self.web = None;
                 self.web_pid = 0;
-                close_watch(&mut self.web_watch);
             }
         }
         if let Some(child) = self.tun_bridge.as_mut() {
@@ -2085,7 +2037,6 @@ impl Daemon {
                 log_error(&format!("userspace tunnel bridge exited unexpectedly ({st})"));
                 self.tun_bridge = None;
                 self.tun_bridge_pid = 0;
-                close_watch(&mut self.tun_watch);
                 self.tun_next_restart_at = now + self.tun_backoff_secs.max(1);
                 self.tun_backoff_secs = (self.tun_backoff_secs * 2).clamp(1, 60);
             }
@@ -2095,7 +2046,6 @@ impl Daemon {
                 log_error(&format!("adb silent proxy exited unexpectedly ({st})"));
                 self.adb_proxy = None;
                 self.adb_proxy_pid = 0;
-                close_watch(&mut self.proxy_watch);
                 self.adb_proxy_port = 0;
                 self.adb_proxy_backend = 0;
                 self.adb_policy_error = format!("静默 ADB 代理已退出（{st}）");
@@ -2307,17 +2257,12 @@ impl Daemon {
                 deadline = self.adbd_next_check_at.max(now + 1);
             }
             let timeout_ms = ((deadline.saturating_sub(now)) * 1000).clamp(20, 10_000) as i32;
-            let mut fds = vec![
+            let mut fds = [
                 libc::pollfd { fd: self.listener.as_raw_fd(), events: libc::POLLIN, revents: 0 },
                 libc::pollfd { fd: self.sig_r, events: libc::POLLIN, revents: 0 },
                 libc::pollfd { fd: charge_fd, events: libc::POLLIN, revents: 0 },
             ];
-            for fd in [self.tail_watch, self.web_watch, self.tun_watch, self.proxy_watch] {
-                if fd >= 0 {
-                    fds.push(libc::pollfd { fd, events: libc::POLLIN, revents: 0 });
-                }
-            }
-            let rc = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, timeout_ms) };
+            let rc = unsafe { libc::poll(fds.as_mut_ptr(), 3, timeout_ms) };
             if rc > 0 {
                 if fds[1].revents & libc::POLLIN != 0 {
                     let mut sig_buf = [0u8; 64];
@@ -2357,19 +2302,6 @@ impl Daemon {
                             }
                         }
                     }
-                }
-                let mut child_gone = false;
-                for p in fds.iter().skip(3) {
-                    if p.revents != 0 {
-                        child_gone = true;
-                    }
-                }
-                if child_gone {
-                    // A managed child exited; reap it and run an immediate
-                    // tick so a watchdog restart is scheduled without waiting
-                    // for the next steady-state health tick.
-                    self.check_children();
-                    self.next_health_at = util::now_secs();
                 }
             }
             if self.exit {
@@ -2507,10 +2439,6 @@ pub fn run(boot: bool) -> i32 {
         runtime_key: String::new(),
         last_dns_check_at: 0,
         helper_cache: None,
-        tail_watch: -1,
-        web_watch: -1,
-        tun_watch: -1,
-        proxy_watch: -1,
     };
     if boot && enabled {
         d.set_wanted(true);
@@ -2686,25 +2614,5 @@ mod auth_state_tests {
         assert_eq!(saved.get("successCount").and_then(Value::as_u64), Some(5));
         assert_eq!(AuthState::from_json(&saved).success_count, 5);
         assert_eq!(AuthState::from_json(&json!({})).success_count, 0);
-    }
-
-    #[test]
-    fn pidfd_watch_reports_child_exit_or_degrades() {
-        assert_eq!(watch_pid(0), -1);
-        let mut child = Command::new("/bin/sh").args(["-c", "exit 0"]).spawn().expect("spawn sh");
-        let raw = watch_pid(child.id() as i32);
-        if raw < 0 {
-            // Kernel without pidfd_open: daemon falls back to tick try_wait.
-            let _ = child.wait();
-            return;
-        }
-        let mut fd = raw;
-        let mut pfd = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
-        let rc = unsafe { libc::poll(&mut pfd, 1, 1000) };
-        let _ = child.wait();
-        close_watch(&mut fd);
-        assert_eq!(fd, -1);
-        assert!(rc > 0, "pidfd should become readable when child exits");
-        assert_ne!(pfd.revents & libc::POLLIN, 0);
     }
 }
