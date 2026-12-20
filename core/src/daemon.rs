@@ -396,6 +396,11 @@ impl Daemon {
 
     fn set_wanted(&mut self, value: bool) {
         self.wanted = value;
+        // Skip the atomic rewrite when the on-disk marker already matches.
+        let on_disk = util::read_trim(&paths::wanted_file()).map(|v| v != "0");
+        if on_disk == Some(value) {
+            return;
+        }
         let _ = util::write_private(&paths::wanted_file(), if value { b"1\n" } else { b"0\n" });
     }
 
@@ -422,6 +427,7 @@ impl Daemon {
     }
 
     fn spawn_tailscaled(&mut self) -> Result<(), String> {
+        let started = Instant::now();
         if let Some(msg) = util::migrate_legacy_state_if_needed() {
             log_info(&msg);
         }
@@ -459,6 +465,7 @@ impl Daemon {
         self.daemon_started_at = util::now_secs();
         self.next_restart_at = 0;
         if self.wait_ready(6000) {
+            log_info(&format!("tailscaled ready in {} ms", started.elapsed().as_millis()));
             if fresh {
                 self.init_fresh_prefs(&eng);
             }
@@ -524,6 +531,7 @@ impl Daemon {
     }
 
     fn spawn_web(&mut self) -> Result<(), String> {
+        let started = Instant::now();
         if health::tcp_listening(self.cfg.web_port()) {
             return Ok(());
         }
@@ -551,6 +559,7 @@ impl Daemon {
         let deadline = Instant::now() + Duration::from_millis(3000);
         loop {
             if health::tcp_listening(self.cfg.web_port()) {
+                log_info(&format!("web panel ready in {} ms", started.elapsed().as_millis()));
                 return Ok(());
             }
             if let Some(c) = self.web.as_mut() {
