@@ -1279,14 +1279,27 @@ impl Daemon {
                 }
             }
             "usb-pref" => match crate::usbpref::read_state() {
-                Ok(state) => json!({"ok": true, "message": "ok", "usbPref": state}),
+                Ok(mut state) => {
+                    state["configured"] = json!(self.cfg.usb_default);
+                    state["chargeReapply"] = json!(true);
+                    json!({"ok": true, "message": "ok", "usbPref": state})
+                }
                 Err(e) => json!({"ok": false, "message": e}),
             },
             "usb-default" => {
                 let raw = value.get("arg").and_then(Value::as_str).unwrap_or("");
-                match crate::usbpref::apply_mode(raw) {
+                let mode = match crate::usbpref::parse_mode(raw) {
+                    Ok(m) => m,
+                    Err(e) => return json!({"ok": false, "message": e}),
+                };
+                match crate::usbpref::apply_mode(&mode) {
                     Ok(v) => {
-                        log_info(&format!("usb default preference set to {}", raw.trim()));
+                        if let Err(e) = config::save_usb_default(&mode) {
+                            log_error(&format!("save usbDefault failed: {e}"));
+                            return json!({"ok": false, "message": format!("系统已应用，但保存配置失败：{e}")});
+                        }
+                        self.cfg.usb_default = mode.clone();
+                        log_info(&format!("usb default preference set to {mode}"));
                         v
                     }
                     Err(e) => json!({"ok": false, "message": e}),
@@ -2066,7 +2079,38 @@ impl Daemon {
         self.next_health_at = next;
     }
 
+    fn reapply_usb_default_on_charge(&mut self, reason: &str) {
+        if !self.enabled || !self.wanted {
+            return;
+        }
+        let mut mode = self.cfg.usb_default.trim().to_string();
+        if mode.is_empty() {
+            mode = crate::usbpref::read_state()
+                .ok()
+                .and_then(|s| s.get("default").and_then(Value::as_str).map(String::from))
+                .unwrap_or_default();
+        }
+        if !crate::usbpref::MODES.contains(&mode.as_str()) {
+            log_info(&format!("charging re-apply skipped ({reason}): no valid default USB preference"));
+            return;
+        }
+        log_info(&format!("charging event ({reason}): re-applying default USB preference {mode}"));
+        thread::spawn(move || match crate::usbpref::apply_mode(&mode) {
+            Ok(_) => log_info(&format!("charging re-apply ok: {mode}")),
+            Err(e) => log_info(&format!("charging re-apply failed: {e}")),
+        });
+    }
+
     fn run_loop(&mut self) {
+        let charge_events = crate::uevent::ChargeEvents::open();
+        if charge_events.is_none() {
+            log_info("charge uevent listener unavailable; charging re-apply disabled");
+        }
+        let charge_fd = charge_events.as_ref().map(|e| e.fd()).unwrap_or(-1);
+        let mut charging = crate::uevent::is_charging();
+        if charging {
+            self.reapply_usb_default_on_charge("startup");
+        }
         while !self.exit {
             let now = util::now_secs();
             let mut deadline = self.next_health_at.max(now + 1);
@@ -2083,8 +2127,9 @@ impl Daemon {
             let mut fds = [
                 libc::pollfd { fd: self.listener.as_raw_fd(), events: libc::POLLIN, revents: 0 },
                 libc::pollfd { fd: self.sig_r, events: libc::POLLIN, revents: 0 },
+                libc::pollfd { fd: charge_fd, events: libc::POLLIN, revents: 0 },
             ];
-            let rc = unsafe { libc::poll(fds.as_mut_ptr(), 2, timeout_ms) };
+            let rc = unsafe { libc::poll(fds.as_mut_ptr(), 3, timeout_ms) };
             if rc > 0 {
                 if fds[1].revents & libc::POLLIN != 0 {
                     let mut sig_buf = [0u8; 64];
@@ -2109,6 +2154,19 @@ impl Daemon {
                             Ok((stream, _)) => self.handle_conn(stream),
                             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
                             Err(_) => break,
+                        }
+                    }
+                }
+                if fds[2].revents & libc::POLLIN != 0 {
+                    if let Some(events) = charge_events.as_ref() {
+                        if events.drain() {
+                            let now_charging = crate::uevent::is_charging();
+                            if now_charging && !charging {
+                                charging = true;
+                                self.reapply_usb_default_on_charge("uevent");
+                            } else if !now_charging {
+                                charging = false;
+                            }
                         }
                     }
                 }

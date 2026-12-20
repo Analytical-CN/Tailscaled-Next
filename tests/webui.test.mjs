@@ -238,7 +238,10 @@ test("ADB page selects the system default USB configuration through UsbDeviceMan
   assert.match(appJs, /apply-usb-pref/);
   assert.match(appJs, /usbPrefLabel\(/);
   assert.match(appJs, /tab === "adb"\).*loadUsbPref/);
-  assert.match(appJs, /UsbDeviceManager 持久化，无常驻轮询/);
+  assert.match(appJs, /UsbDeviceManager 持久化/);
+  assert.match(appJs, /pref\.configured/);
+  assert.match(appJs, /充电时自动再应用一次已保存配置/);
+  assert.match(indexHtml, /power_supply uevent 自动再应用一次配置/);
   assert.match(css, /\.usb-pref-options\b/);
   assert.equal(logic.usbDefaultCommand("none"), `${logic.NEXTD} usb-default none`);
   assert.equal(logic.usbDefaultCommand("mtp"), `${logic.NEXTD} usb-default mtp`);

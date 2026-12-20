@@ -2,6 +2,15 @@
 
 本文件记录 Tailscaled Next 的版本变更与升级注意事项。安装与使用说明见 [README](README.md)，适用范围与验证记录见 [docs/scope.md](docs/scope.md) 与 [docs/verification-beta1001.md](docs/verification-beta1001.md)。
 
+## beta1004-dev.6 — 2026-12-21
+
+默认 USB 配置增加充电事件驱动重应用（dev 验证版，versionCode `100406`）：
+
+- 新增 `core/src/uevent.rs`：`NETLINK_KOBJECT_UEVENT` 监听 `power_supply` 的 `battery` / `usb` 事件（无周期轮询），过滤 `uevent_relevant`；读取 `/sys/class/power_supply/battery/status` 判断 `Charging`。
+- `nextd` 主循环将 uevent 套接字并入 `poll`（控制 socket + 信号管道 + uevent）；检测到非充电→充电的边沿（或守护启动时已处于充电）时，在后台线程通过 `usbpref::apply_mode` 再应用一次默认 USB 配置，并在 `nextd.log` 记录 `charging event ... re-applying` / `charging re-apply ok|failed`。
+- `usb-default` 成功后将选择保存到 `next-settings.json` 的 `usbDefault`（`config::save_usb_default`，非法值拒绝）；`usb-pref` 返回增加 `configured` 与 `chargeReapply=true`。未保存过配置时回退使用系统当前默认值。
+- ADB 页提示补充「充电时自动再应用一次已保存配置」；测试 Rust 34 条（新增 uevent 过滤/充电状态 2 条、config usbDefault 校验）、Node 41 条。
+
 ## beta1004-dev.5 — 2026-12-21
 
 新增「默认 USB 配置」选择（ADB 页，dev 验证版，versionCode `100404`）：

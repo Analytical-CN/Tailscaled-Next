@@ -93,3 +93,5 @@
 - WebUI（2026-12-21）：设置页大收款码卡收成关于卡内「支持开发」亮色入口；二维码换成 CurrentFish 关于页同款 660×660 紧凑图（`web/assets/donate-wechat.png`），点入口打开独立弹层；`status.auth.successCount` 记录自动恢复成功次数，第 5 次时 WebUI 自动弹出一次支持开发提示（`localStorage` 每浏览器只提示一次）。
 
 - 默认 USB 配置（2026-12-21 增补）：ADB 页通过系统 `UsbDeviceManager`/`UsbManager.setScreenUnlockedFunctions`（shell `svc usb setScreenUnlockedFunctions`）读取/写入系统「默认 USB 配置」，可选 `none`（仅充电，清空默认数据功能）、`mtp`、`ptp`、`midi`、`rndis`；状态来自 `dumpsys usb` 的 `screen_unlocked_functions`、`current_functions`、`connected`。由系统按用户持久化并插线解锁应用；不读取/写入 configfs，不常驻轮询或锁定重写。`rndis` 仅写默认组合，实际 USB 共享仍需系统 Tethering 服务配合；`status` 快路径不调用 `dumpsys usb`。
+
+- 默认 USB 配置充电重应用（2026-12-21 增补）：守护 `nextd` 以 `NETLINK_KOBJECT_UEVENT`（groups=1）监听 `power_supply` 的 battery/usb uevent，与监听 socket、信号管道一起 `poll`；检测到电池状态从非 Charging 变为 Charging（或守护启动时正在充电）时，在后台线程调用 `usbpref::apply_mode` 再应用一次配置值（优先 `next-settings.json` 的 `usbDefault`，未保存则回退系统当前默认），写 `nextd.log`。`usb-default` 成功后持久化 `usbDefault`；`usb-pref` 增加 `configured`、`chargeReapply`。无常驻轮询、无 configfs 改写。

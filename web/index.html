@@ -128,7 +128,7 @@
             <h2>默认 USB 配置</h2>
             <span id="usb-pref-badge" class="pill">—</span>
           </div>
-          <p class="muted small">插线解锁后系统自动采用的 USB 模式；与开发者选项「默认 USB 配置」为同一项，通过系统 UsbDeviceManager 持久化，不在后台常驻轮询。</p>
+          <p class="muted small">插线解锁后系统自动采用的 USB 模式；与开发者选项「默认 USB 配置」为同一项，由系统 UsbDeviceManager 持久化。电池进入充电时通过内核 power_supply uevent 自动再应用一次配置，不常驻轮询。</p>
           <div id="usb-pref-options" class="segmented usb-pref-options" role="radiogroup" aria-label="默认 USB 配置">
             <button type="button" role="radio" data-usb-pref="none" aria-checked="false">仅充电</button>
             <button type="button" role="radio" data-usb-pref="mtp" aria-checked="false">文件传输</button>

@@ -376,7 +376,11 @@ function renderAdbPage() {
     const rndisNote = selectedPref === "rndis" || prefMode === "rndis"
       ? "「USB 网络共享」只写入默认组合，实际共享仍需系统网络共享服务配合。"
       : "";
-    prefHint.textContent = `点选即写入系统「默认 USB 配置」（与开发者选项同一项，由 UsbDeviceManager 持久化，无常驻轮询）。${base}${rndisNote}`;
+    const configured = typeof pref.configured === "string" && pref.configured ? pref.configured : "";
+    const autoNote = configured
+      ? `充电时自动再应用一次已保存配置：${usbPrefLabel(configured)}。`
+      : "充电时自动再应用一次当前系统默认配置。";
+    prefHint.textContent = `点选即写入系统「默认 USB 配置」（与开发者选项同一项，由 UsbDeviceManager 持久化）。${base}${rndisNote}${autoNote}`;
   }
 
 }

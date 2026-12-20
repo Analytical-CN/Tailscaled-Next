@@ -10,6 +10,7 @@ mod localapi;
 mod paths;
 mod status;
 mod tunbridge;
+mod uevent;
 mod usbpref;
 mod util;
 

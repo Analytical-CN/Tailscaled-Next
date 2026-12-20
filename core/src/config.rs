@@ -67,6 +67,7 @@ pub struct Config {
     pub adbd_keep: bool,
     pub adbd_port: u16,
     pub adb_silent: String,
+    pub usb_default: String,
 }
 
 impl Default for Config {
@@ -86,6 +87,7 @@ impl Default for Config {
             adbd_keep: false,
             adbd_port: DEFAULT_ADBD_PORT,
             adb_silent: "off".into(),
+            usb_default: String::new(),
         }
     }
 }
@@ -249,6 +251,11 @@ fn apply_adbd_settings(cfg: &mut Config, settings: &Value) {
         .and_then(Value::as_str)
         .and_then(|s| parse_adb_silent(s).ok())
         .unwrap_or_else(|| "off".into());
+    cfg.usb_default = settings
+        .get("usbDefault")
+        .and_then(Value::as_str)
+        .and_then(|s| crate::usbpref::parse_mode(s).ok())
+        .unwrap_or_default();
 }
 
 fn update_setting(key: &str, value: Value) -> Result<(), String> {
@@ -266,6 +273,11 @@ fn update_setting(key: &str, value: Value) -> Result<(), String> {
 
 pub fn save_adbd_keep(enabled: bool) -> Result<(), String> {
     update_setting("adbdKeep", json!(enabled))
+}
+
+pub fn save_usb_default(mode: &str) -> Result<(), String> {
+    let mode = crate::usbpref::parse_mode(mode)?;
+    update_setting("usbDefault", json!(mode))
 }
 
 pub fn save_adb_silent(mode: &str) -> Result<(), String> {
@@ -359,6 +371,10 @@ mod tests {
         apply_adbd_settings(&mut cfg, &json!({"adbdKeep": "yes", "adbdPort": 80}));
         assert!(!cfg.adbd_keep);
         assert_eq!(cfg.adbd_port, DEFAULT_ADBD_PORT);
+        apply_adbd_settings(&mut cfg, &json!({"usbDefault": "mtp"}));
+        assert_eq!(cfg.usb_default, "mtp");
+        apply_adbd_settings(&mut cfg, &json!({"usbDefault": "bogus"}));
+        assert_eq!(cfg.usb_default, "");
     }
 
     #[test]
