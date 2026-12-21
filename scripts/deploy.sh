@@ -45,6 +45,7 @@ pick() {
 }
 
 TARGETS=""
+: > "$FW_DIR/deployed-targets"
 for entry in ${CF_INSTALL_TARGETS:-}; do
   local_name=${entry%%=*}; rest=${entry#*=}
   model=${rest%%|*}; rest=${rest#*|}
@@ -54,8 +55,9 @@ for entry in ${CF_INSTALL_TARGETS:-}; do
   "$ADB" -s "$serial" shell "mkdir -p '$REMOTE_DIR'" >> "$FW_DIR/behavior.log" 2>&1 || die "$local_name 建目录失败" 30
   "$ADB" -s "$serial" push "$ZIP_PATH" "$REMOTE_DIR/" >> "$FW_DIR/behavior.log" 2>&1 || die "$local_name 推送失败" 30
   bash "$FRAMEWORK_PROJECT/lib/deploy-impl.sh" "$serial" "$MODULE_TREE" >> "$FW_DIR/behavior.log" 2>&1 || die "$local_name 热装失败" 40
+  # deployed-targets 每行一条 "名字 serial"：verify/rollback-deploy 按行读取
+  printf '%s %s\n' "$local_name" "$serial" >> "$FW_DIR/deployed-targets"
   TARGETS="$TARGETS $local_name=$serial"
 done
 [ -n "$TARGETS" ] || die "无可用设备" 30
-printf '%s\n' "$TARGETS" > "$FW_DIR/deployed-targets"
 emit "{\"targets\":\"${TARGETS# }\"}"
