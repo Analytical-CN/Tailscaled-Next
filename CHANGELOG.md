@@ -2,6 +2,18 @@
 
 本文件记录 Tailscaled Next 的版本变更与升级注意事项。安装与使用说明见 [README](README.md)，适用范围与验证记录见 [docs/scope.md](docs/scope.md) 与 [docs/verification-beta1001.md](docs/verification-beta1001.md)。
 
+## beta1005-dev.20 — 2026-12-21
+
+USB 偏好应用后始终保留 ADB（dev 验证版，versionCode `100520`）：
+
+- `usbpref::apply_mode` 应用默认 USB 配置后，只要 `adb_enabled=1` 且当前组合不含 ADB，就调用 `svc usb setFunctions <mode>,adb`（`none` 时为 `adb`），不再要求应用前原本含 ADB；修复荣耀等 ROM 在 `setScreenUnlockedFunctions` 覆盖组合时丢掉 USB ADB 接口的问题。
+- 测试 Rust 38 条、Node 46 条。
+## beta1005-dev.19 — 2026-12-21
+
+dev 通道基线对齐正式版 beta1005（versionCode `100519`）：
+
+- `version-state/dev` 基线由 1004 提升为 1005；`module.prop` 升至 `beta1005-dev.19` / `100519`，避免远程 `update.json`（beta1005 / `100500`）大于本地 dev 版本码而让 KernelSU 管理器误报可更新。
+- 远程 `update.json` 的 versionCode `100500` 仍小于本地 `100519`，KernelSU 管理器按「远端 > 本地」严格比较时不再提示更新；下一正式版 beta1006（`100600`）仍保持全局单调。
 ## beta1004-dev.18 — 2026-12-21
 
 CLI 管道断开不再崩溃（dev 验证版，versionCode `100418`）：

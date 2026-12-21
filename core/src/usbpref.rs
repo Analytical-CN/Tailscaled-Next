@@ -129,7 +129,6 @@ fn has_adb(state: &Value) -> bool {
 
 pub fn apply_mode(raw: &str) -> Result<Value, String> {
     let mode = parse_mode(raw)?;
-    let had_adb = read_state().map(|s| has_adb(&s)).unwrap_or(false);
     let (code, out, err) = util::capture_timeout(6, "svc", &svc_args(&mode))
         .map_err(|e| format!("设置默认 USB 配置失败：{e}"))?;
     let combined = format!("{} {}", out.trim(), err.trim());
@@ -154,10 +153,10 @@ pub fn apply_mode(raw: &str) -> Result<Value, String> {
         if accepted {
             let mut state = state.unwrap_or_else(|| json!({}));
             // Some ROMs (Honor MagicOS) replace the whole USB composition with
-            // the chosen data function and drop the ADB interface. If ADB was
-            // present before and USB debugging is still on, restore it as part
-            // of the current composition without touching the saved default.
-            if had_adb && crate::adbd::usb_enabled() == Some(true) && !has_adb(&state) {
+            // the chosen data function and drop the ADB interface. While USB
+            // debugging is on, keep ADB in the current composition without
+            // touching the saved default preference.
+            if crate::adbd::usb_enabled() == Some(true) && !has_adb(&state) {
                 let funcs = if mode == "none" { "adb".to_string() } else { format!("{mode},adb") };
                 let _ = util::capture_timeout(6, "svc", &["usb", "setFunctions", &funcs]);
                 sleep(Duration::from_millis(150));
