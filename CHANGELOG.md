@@ -8,7 +8,9 @@
 
 - `adapters/version.py` 按规范 §3 迁移：`release` 版本对应当前稳定基线 `betaN`，`next` 只推进本通道序号，`bump` 返回 `N+1`（release 成功后框架自动推进基线并归零两通道序号，下一轮 dev 自动落到新基线）；`compare` 顺序改为「基线→通道（dev<release）→序号」；dev 序号 ≥100 显式抛错防止 versionCode 溢出。
 - `version-state/` 迁移为新布局：`baseline.json`（`1006`，上一正式版 beta1005 发布后应 bump 到的稳定基线）+ `dev`/`release` 仅存序号；修复自定义适配器工程缺少 `baseline.json` 时 dev 链报 `invalid literal for int() with base 10: '0.0.0'` 以及正式版发布后 dev 基线停留在旧值、低于线上 `versionCode` 导致 KernelSU 误报更新的问题。
-- `scripts/verify.sh` 基线记录改用完整 commit 哈希。
+- `scripts/verify.sh` 基线记录改用完整 commit 哈希；部署后读取设备版本前等待 adb/尾网重连（最多 12 次、每秒重试）。
+- `scripts/deploy.sh` 的 `deployed-targets` 改为每行一条「名字 serial」，修复多设备时 verify/rollback-deploy 把整行当一条目标解析的问题。
+- 配套框架（规范 v0.3.1）：自定义适配器缺 `baseline.json` 提前报明确迁移提示；沙箱检查错误带检查编号与操作名；行为超时杀整个进程组；只读 verify 失败也回滚前面已成功的 commit/deploy；`status` 尾行读取不再加载整个审计文件。
 ## beta1005-dev.20 — 2026-12-21
 
 USB 偏好应用后始终保留 ADB（dev 验证版，versionCode `100520`）：
