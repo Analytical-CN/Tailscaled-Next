@@ -2,6 +2,12 @@
 
 本文件记录 Tailscaled Next 的版本变更与升级注意事项。安装与使用说明见 [README](README.md)，适用范围与验证记录见 [docs/scope.md](docs/scope.md) 与 [docs/verification-beta1001.md](docs/verification-beta1001.md)。
 
+## beta1004-dev.18 — 2026-12-21
+
+CLI 管道断开不再崩溃（dev 验证版，versionCode `100418`）：
+
+- `nextd status` / `logs` / `diagnostics` 等命令输出改为忽略 EPIPE（`util::print_stdout_*`），修复 `nextd status | head` 时 Rust `println!` 触发 `failed printing to stdout: Broken pipe` 并 abort 生成 tombstone 的问题。
+- 荣耀 PPG-AN00 已热部署 dev.17 验证：tailscaled 163 ms 就绪、约 5 s 回 Running、USB ADB 与尾网 ADB 同时在线。
 ## beta1004-dev.17 — 2026-12-21
 
 USB 偏好保留 ADB 接口 + 热部署重启竞态修复（dev 验证版，versionCode `100417`）：

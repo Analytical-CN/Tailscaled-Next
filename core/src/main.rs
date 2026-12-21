@@ -44,32 +44,30 @@ fn main() -> ExitCode {
         "status" | "status-json" => {
             let value = status::collect();
             if args.iter().any(|a| a == "--pretty") {
-                println!("{}", serde_json::to_string_pretty(&value).unwrap_or_default());
+                util::print_stdout_line(&serde_json::to_string_pretty(&value).unwrap_or_default());
             } else {
-                println!("{value}");
+                util::print_stdout_line(&value.to_string());
             }
             ExitCode::SUCCESS
         }
         "logs" => {
-            print!("{}", status::collect_logs());
+            util::print_stdout_raw(&status::collect_logs());
             ExitCode::SUCCESS
         }
         "diagnostics" => {
-            print!("{}", status::diagnostics_report());
+            util::print_stdout_raw(&status::diagnostics_report());
             ExitCode::SUCCESS
         }
         "engine-status" => {
-            println!("{}", engine::status_json());
+            util::print_stdout_line(&engine::status_json().to_string());
             ExitCode::SUCCESS
         }
         "version" => {
-            println!("{}", paths::module_version());
+            util::print_stdout_line(&paths::module_version());
             ExitCode::SUCCESS
         }
         "help" | "--help" | "-h" => {
-            println!(
-                "Tailscaled Next nextd\n\n用法: nextd <command>\n  status               快速状态 JSON\n  logs                 查看脱敏日志\n  diagnostics          详细诊断（较慢）\n  restart|start|stop   服务生命周期\n  enable|disable|toggle\n  web-ensure|web-restart\n  lan-auto|lan-local|lan-tailscale\n  auto-auth-on|auto-auth-off|auth-retry|auth-open|auth-url\n  adbd-on|adbd-off|adbd-port <port>\n  usb-pref             默认 USB 配置状态（JSON）\n  usb-default <none|mtp|ptp|midi|rndis>\n  engine-status|engine-check|engine-prepare|engine-apply\n  boot|shutdown|version"
-            );
+            util::print_stdout_line("Tailscaled Next nextd\n\n用法: nextd <command>\n  status               快速状态 JSON\n  logs                 查看脱敏日志\n  diagnostics          详细诊断（较慢）\n  restart|start|stop   服务生命周期\n  enable|disable|toggle\n  web-ensure|web-restart\n  lan-auto|lan-local|lan-tailscale\n  auto-auth-on|auto-auth-off|auth-retry|auth-open|auth-url\n  adbd-on|adbd-off|adbd-port <port>\n  usb-pref             默认 USB 配置状态（JSON）\n  usb-default <none|mtp|ptp|midi|rndis>\n  engine-status|engine-check|engine-prepare|engine-apply\n  boot|shutdown|version");
             ExitCode::SUCCESS
         }
         other => {

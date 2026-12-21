@@ -2802,23 +2802,23 @@ pub fn cli_command(cmd: &str, extra: Option<&str>) -> i32 {
             let ok = resp.get("ok").and_then(Value::as_bool).unwrap_or(false);
             if structured && ok {
                 if let Some(engine) = resp.get("engine") {
-                    println!("{}", engine);
+                    util::print_stdout_line(&engine.to_string());
                 } else {
-                    println!("{}", resp);
+                    util::print_stdout_line(&resp.to_string());
                 }
                 return 0;
             }
             let message = resp.get("message").and_then(Value::as_str).unwrap_or("").to_string();
             if ok {
-                println!("{message}");
+                util::print_stdout_line(&message);
                 0
             } else {
-                eprintln!("{message}");
+                util::print_stderr_line(&message);
                 1
             }
         }
         Err(e) => {
-            eprintln!("{e}");
+            util::print_stderr_line(&e);
             1
         }
     }
