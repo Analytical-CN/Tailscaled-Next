@@ -19,10 +19,14 @@ FAILED=""
 while read -r _name serial; do
   [ -n "$serial" ] || continue
   dev_ver=""
-  for _i in 1 2 3; do
+  for _i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+    state=$("$ADB" devices 2>/dev/null | awk -v s="$serial" '$1==s{print $2;exit}')
+    if [ "$state" != "device" ]; then
+      case "$serial" in *:*) "$ADB" connect "$serial" >/dev/null 2>&1 || true ;; esac
+    fi
     dev_ver=$("$ADB" -s "$serial" shell "su -c 'grep ^version= /data/adb/modules/tailscaled-next/module.prop 2>/dev/null | cut -d= -f2'" 2>/dev/null | tr -d '\r' | tail -n1 || true)
     [ "$dev_ver" = "$FRAMEWORK_VERSION" ] && break
-    [ "$_i" -lt 3 ] && sleep 1
+    [ "$_i" -lt 12 ] && sleep 1
   done
   [ "$dev_ver" = "$FRAMEWORK_VERSION" ] || FAILED="$FAILED $_name=$dev_ver"
 done < "$TARGETS_FILE"
