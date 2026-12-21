@@ -2,6 +2,13 @@
 
 本文件记录 Tailscaled Next 的版本变更与升级注意事项。安装与使用说明见 [README](README.md)，适用范围与验证记录见 [docs/scope.md](docs/scope.md) 与 [docs/verification-beta1001.md](docs/verification-beta1001.md)。
 
+## beta1006-dev.1 — 2026-12-21
+
+发版链规范 v0.3.1 迁移与版本基线修复（dev 验证版，versionCode `100601`）：
+
+- `adapters/version.py` 按规范 §3 迁移：`release` 版本对应当前稳定基线 `betaN`，`next` 只推进本通道序号，`bump` 返回 `N+1`（release 成功后框架自动推进基线并归零两通道序号，下一轮 dev 自动落到新基线）；`compare` 顺序改为「基线→通道（dev<release）→序号」；dev 序号 ≥100 显式抛错防止 versionCode 溢出。
+- `version-state/` 迁移为新布局：`baseline.json`（`1006`，上一正式版 beta1005 发布后应 bump 到的稳定基线）+ `dev`/`release` 仅存序号；修复自定义适配器工程缺少 `baseline.json` 时 dev 链报 `invalid literal for int() with base 10: '0.0.0'` 以及正式版发布后 dev 基线停留在旧值、低于线上 `versionCode` 导致 KernelSU 误报更新的问题。
+- `scripts/verify.sh` 基线记录改用完整 commit 哈希。
 ## beta1005-dev.20 — 2026-12-21
 
 USB 偏好应用后始终保留 ADB（dev 验证版，versionCode `100520`）：

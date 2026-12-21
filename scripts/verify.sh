@@ -35,7 +35,7 @@ out, adapter, ver, proj = sys.argv[1:5]
 r = json.loads(subprocess.run([sys.executable, adapter, "resolve", ver],
                               capture_output=True, text=True, check=True).stdout)
 data = {"baseline": r["baseline"],
-        "commit": subprocess.run(["git", "-C", proj, "rev-parse", "--short", "HEAD"],
+        "commit": subprocess.run(["git", "-C", proj, "rev-parse", "HEAD"],
                                  capture_output=True, text=True).stdout.strip()}
 json.dump(data, open(out, "w", encoding="utf-8"), ensure_ascii=False)
 PY
