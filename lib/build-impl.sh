@@ -2,12 +2,14 @@
 # 工程内构建实现（规范 §4 lib/）：原 scripts/build.sh 的实现，由 build 行为调用。
 set -euo pipefail
 BASE=$(cd "$(dirname "$0")/.." && pwd)
-ROOT=$(cd "$BASE/.." && pwd)
 DEVKIT=${DEVKIT:-$HOME/Data/devkit}
-BUILD="$BASE/build"
-MOD="$BUILD/module"
 VERSION=$(sed -n 's/^version=//p' "$BASE/module.prop" | head -n1)
-ZIP="$BUILD/Tailscaled-Next-${VERSION}.zip"
+export FRAMEWORK_PROJECT="${FRAMEWORK_PROJECT:-$BASE}"
+export FRAMEWORK_VERSION="${FRAMEWORK_VERSION:-$VERSION}"
+source "$BASE/adapters/project.sh"
+BUILD="$FRAMEWORK_PROJECT/build"
+MOD="$MODULE_TREE"
+ZIP="$ZIP_PATH"
 
 echo "== [1/5] Rust core (aarch64-linux-android, release)"
 . "$DEVKIT/env/rust.env"
@@ -20,13 +22,13 @@ file "$NEXTD" | grep -q "ARM aarch64" || { echo "nextd is not aarch64" >&2; exit
 
 echo "== [2/5] Auth helper APK"
 bash "$BASE/auth-app/build.sh" >/dev/null
-APK="$BASE/build/auth-app/tailscaled-next-auth.apk"
+APK="$BASE/build/auth-app/$AUTH_APK_NAME"
 [ -f "$APK" ] || { echo "auth apk missing" >&2; exit 1; }
 
 echo "== [3/5] Assemble module tree"
 rm -rf "$MOD"
 mkdir -p "$MOD/bin" "$MOD/tailscale/config" "$MOD/webroot/assets" "$MOD/auth" "$MOD/META-INF/com/google/android"
-cp "$ROOT/Kernelsu-Tailscaled/META-INF/com/google/android/update-binary" "$ROOT/Kernelsu-Tailscaled/META-INF/com/google/android/updater-script" "$MOD/META-INF/com/google/android/"
+cp "$BASE/$META_TEMPLATE_DIR/update-binary" "$BASE/$META_TEMPLATE_DIR/updater-script" "$MOD/META-INF/com/google/android/"
 cp "$BASE/module.prop" "$BASE/module.yaml" "$BASE/LICENSE" "$BASE/NOTICE" "$BASE/Tailscale-LICENSE.txt" "$MOD/"
 cp "$BASE/customize.sh" "$BASE/service.sh" "$BASE/action.sh" "$BASE/uninstall.sh" "$BASE/control.sh" "$BASE/hotinstall.sh" "$BASE/skip_mount" "$MOD/"
 cp "$NEXTD" "$MOD/bin/nextd"
@@ -36,7 +38,7 @@ cp "$BASE/vendor/VERSION.txt" "$MOD/engine-version"
 cp "$BASE/tailscale/config/module.conf" "$MOD/tailscale/config/"
 cp "$BASE/web/index.html" "$MOD/webroot/index.html"
 cp "$BASE/web/assets/"* "$MOD/webroot/assets/"
-cp "$APK" "$MOD/auth/tailscaled-next-auth.apk"
+cp "$APK" "$MOD/auth/$AUTH_APK_NAME"
 
 (cd "$BASE" && sha256sum -c vendor/upstream-sha256.txt >/dev/null) || {
   echo "vendor engine hash mismatch" >&2; exit 1;

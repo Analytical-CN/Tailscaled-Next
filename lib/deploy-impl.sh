@@ -1,22 +1,25 @@
 #!/usr/bin/env bash
-# 工程内热部署实现（规范 §4 lib/）：原 scripts/deploy.sh 的实现，由 deploy 行为调用。
+# 工程内热部署实现（规范 §4 lib/）：由 deploy 行为调用；工程差异全部来自 adapters/project.sh。
 set -euo pipefail
+HERE=$(cd "$(dirname "$0")" && pwd)
+BASE=$(cd "$HERE/.." && pwd)
+export FRAMEWORK_PROJECT="${FRAMEWORK_PROJECT:-$BASE}"
+source "$BASE/adapters/project.sh"
 DEVKIT=${DEVKIT:-$HOME/Data/devkit}
 ADB=${ADB:-$DEVKIT/bin/adb}
-HERE=$(cd "$(dirname "$0")" && pwd)
 SERIAL=$1
 MOD=$2
 [ -d "$MOD" ] || { echo "build/module missing" >&2; exit 1; }
 HELPER="$HERE/deploy-device.sh"
 [ -f "$HELPER" ] || { echo "deploy helper missing: $HELPER" >&2; exit 1; }
-STAGE=/data/local/tmp/tsnext-stage
-DHELPER=/data/local/tmp/tsnext-deploy.sh
-DLOG=/data/local/tmp/tsnext-deploy.log
+STAGE="/data/local/tmp/${MODULE_ID}-stage"
+DHELPER="/data/local/tmp/${MODULE_ID}-deploy.sh"
+DLOG="/data/local/tmp/${MODULE_ID}-deploy.log"
 
 "$ADB" -s "$SERIAL" shell "rm -rf $STAGE"
 "$ADB" -s "$SERIAL" push "$MOD" "$STAGE" >/dev/null
 "$ADB" -s "$SERIAL" push "$HELPER" "$DHELPER" >/dev/null
-"$ADB" -s "$SERIAL" shell "su -c 'rm -f $DLOG; chmod 0755 $DHELPER; setsid sh $DHELPER $STAGE </dev/null >/dev/null 2>&1 & echo launched'" >/dev/null
+"$ADB" -s "$SERIAL" shell "su -c 'rm -f $DLOG; chmod 0755 $DHELPER; setsid sh $DHELPER $STAGE $MODULE_ID $AUTH_PKG $AUTH_APK_NAME $LEGACY_MODULE_ID </dev/null >/dev/null 2>&1 & echo launched'" >/dev/null
 
 # The old daemon runs USB-silent cleanup (restarts adbd) and stops Tailscale
 # before the swap; detaching lets the device script finish even if this adb

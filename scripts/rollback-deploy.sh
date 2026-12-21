@@ -18,9 +18,9 @@ ADB=${ADB:-$DEVKIT/bin/adb}
 while read -r _name serial; do
   [ -n "$serial" ] || continue
   "$ADB" -s "$serial" shell "su -c '
-OLD=/data/adb/modules/tailscaled-next
+OLD=$MODULE_DIR
 [ -x \"\$OLD/bin/nextd\" ] && \"\$OLD/bin/nextd\" shutdown >/dev/null 2>&1 || true
-B=\$(ls -d /data/local/tmp/tsnext-backup-r* 2>/dev/null | tail -1)
+B=\$(ls -d $DEVICE_BACKUP_GLOB 2>/dev/null | tail -1)
 if [ -n \"\$B\" ] && [ -d \"\$B/module\" ]; then
   rm -rf \"\$OLD\"/*; cp -a \"\$B/module/.\" \"\$OLD\"/ 2>/dev/null || true
   \"\$OLD/bin/nextd\" boot >/dev/null 2>&1 || true

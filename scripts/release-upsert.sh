@@ -20,10 +20,10 @@ RJ="$FW_DIR/release.json"
 if curl -fsS "${AUTH[@]}" "$API/releases/tags/$FRAMEWORK_VERSION" > "$RJ" 2>> "$FW_DIR/behavior.log"; then
   log "release exists: $FRAMEWORK_VERSION"
 else
-  python3 - "$RJ" "$FRAMEWORK_VERSION" <<'PY' > "$FW_DIR/payload.json" || die "payload 生成失败" 20
+  python3 - "$RJ" "$FRAMEWORK_VERSION" "$RELEASE_BODY" <<'PY' > "$FW_DIR/payload.json" || die "payload 生成失败" 20
 import json, sys
 print(json.dumps({"tag_name": sys.argv[2], "name": sys.argv[2],
-                  "body": "See CHANGELOG.md", "draft": True, "prerelease": False}))
+                  "body": sys.argv[3], "draft": True, "prerelease": False}))
 PY
   curl -fsS -X POST "${AUTH[@]}" -d @"$FW_DIR/payload.json" "$API/releases" > "$RJ" 2>> "$FW_DIR/behavior.log" || die "建草稿失败" 30
   printf '1\n' > "$FW_DIR/draft-created"

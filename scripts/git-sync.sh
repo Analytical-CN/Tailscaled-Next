@@ -16,5 +16,5 @@ if git -C "$FRAMEWORK_PROJECT" diff --cached --quiet; then
 else
   git -C "$FRAMEWORK_PROJECT" commit -m "release: $PROJECT_NAME $FRAMEWORK_VERSION" >> "$FW_DIR/behavior.log" 2>&1 || die "commit 失败" 20
 fi
-git -C "$FRAMEWORK_PROJECT" push origin HEAD:main >> "$FW_DIR/behavior.log" 2>&1 || die "push 失败" 30
+git -C "$FRAMEWORK_PROJECT" push "$GIT_REMOTE" "HEAD:$GIT_BRANCH" >> "$FW_DIR/behavior.log" 2>&1 || die "push 失败" 30
 emit '{"git-sync":"ok"}'
