@@ -2,6 +2,14 @@
 
 本文件记录 Tailscaled Next 的版本变更与升级注意事项。安装与使用说明见 [README](README.md)，适用范围与验证记录见 [docs/scope.md](docs/scope.md) 与 [docs/verification-beta1001.md](docs/verification-beta1001.md)。
 
+## beta1006-dev.2 — 2026-12-22
+
+按框架规范 v0.3.1 严格整理打包链条（dev 验证版，versionCode `100602`）：
+
+- 打包链目录归位：`scripts/` 只保留行为脚本（一个文件一个行为），`scripts/promote-release.py` 移入 `lib/`；旧版 `lib/legacy/` 与 `chain.sh` 移出仓库；模块模板 `META-INF` 收进 `lib/module/`，构建不再依赖工程父目录 `../Kernelsu-Tailscaled`。
+- 行为脚本严格使用框架状态与产物登记：dev `verify` 不再自写 `verified-baseline.json`，release 提升与溯源改用框架注入的 `FRAMEWORK_VERIFIED`；`build`/`package` 输出相对工程根的 `artifacts`（路径→sha256）供框架写验证记录；manifest 改记完整 commit 哈希。
+- 工程差异外置到 `adapters/project.sh`：`MODULE_DIR`/`MODULE_PROP_REL`/`ARCHIVE_MANIFEST`/`RELEASE_WHITELIST`/`GIT_REMOTE`/`GIT_BRANCH`/`RELEASE_BODY` 等，行为脚本与 `lib` 辅助脚本不再硬编码模块路径、包名、远端分支或 tag；`lib/deploy-device.sh` 改为由宿主传入模块 ID/包名/APK 名。
+- `version-state/` 加入 `.gitignore`（框架在 commit 之后写游标，若纳入 git 会弄脏工作区并导致 release HEAD 漂移）；对应规范条文同步修正。
 ## beta1006-dev.1 — 2026-12-21
 
 发版链规范 v0.3.1 迁移与版本基线修复（dev 验证版，versionCode `100601`）：

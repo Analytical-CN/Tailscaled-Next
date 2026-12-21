@@ -10,6 +10,7 @@ webroot-assets/auth.apk
 temp/
 *.state
 .framework/
+version-state/
 
 # 上游引擎二进制不纳入源码仓库（由 scripts/build.sh 校验后使用）
 vendor/
