@@ -83,3 +83,28 @@ test("daemon starts hidden helper by explicit action and grants exemptions", () 
   assert.match(daemon, /deviceidle/);
   assert.match(daemon, /WAKE_LOCK/);
 });
+
+
+test("helper auto-restarts when killed by the ROM and stuck backends are recycled", () => {
+  const daemon = read("core/src/daemon.rs");
+  const manifest = read("auth-app/AndroidManifest.xml");
+  const receiver = read("auth-app/src/main/java/com/analyticalcn/tailscalednext/AuthReceiver.java");
+  const service = read("auth-app/src/main/java/com/analyticalcn/tailscalednext/SilentAuthService.java");
+  const boot = read("auth-app/src/main/java/com/analyticalcn/tailscalednext/BootReceiver.java");
+  const auto = read("auth-app/assets/auto.js");
+  assert.match(daemon, /"start-foreground-service", "--user", "0", "-n", &comp/);
+  assert.match(daemon, /fn ensure_helper_service/);
+  assert.match(daemon, /proactive login helper start unavailable/);
+  assert.match(daemon, /fn maybe_restart_stuck_backend/);
+  assert.match(daemon, /backend stuck in .* restarting tailscaled/);
+  assert.match(daemon, /auto login failed cooldown elapsed; retrying/);
+  assert.match(receiver, /SilentAuthService\.isRunning\(\)/);
+  assert.match(receiver, /startForegroundService\(svc\)/);
+  assert.match(service, /public static boolean isRunning\(\)/);
+  assert.match(manifest, /android\.permission\.RECEIVE_BOOT_COMPLETED/);
+  assert.match(manifest, /<receiver[\s\S]*?\.BootReceiver/);
+  assert.match(boot, /ACTION_BOOT_COMPLETED/);
+  assert.match(boot, /ACTION_MY_PACKAGE_REPLACED/);
+  assert.match(auto, /setTimeout\(step, 250\)/);
+  assert.match(auto, /setTimeout\(step, 200\)/);
+});

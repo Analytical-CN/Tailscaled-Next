@@ -134,7 +134,7 @@
     if (maybeDone()) return;
     // Visible binding mode: user picks any provider manually; only detect success.
     if (!silent) {
-      setTimeout(step, 500);
+      setTimeout(step, 250);
       return;
     }
     var host = location.hostname || '';
@@ -148,8 +148,8 @@
     } else {
       if (clickAccountOrConsent()) return;
     }
-    setTimeout(step, 400);
+    setTimeout(step, 200);
   }
 
-  setTimeout(step, 250);
+  setTimeout(step, 150);
 })();

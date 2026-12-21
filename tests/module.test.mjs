@@ -8,14 +8,14 @@ import { fileURLToPath } from "node:url";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const MOD = path.join(ROOT, "build/module");
 
-test("module metadata matches Tailscaled Next beta1004 contract", () => {
+test("module metadata matches Tailscaled Next version contract", () => {
   const prop = fs.readFileSync(path.join(ROOT, "module.prop"), "utf8");
   const map = Object.fromEntries(
     prop.split("\n").filter((l) => l.includes("=")).map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]),
   );
   assert.equal(map.id, "tailscaled-next");
   assert.equal(map.name, "Tailscaled Next");
-  assert.match(map.version, /^beta1004(?:-dev\.\d+)?$/);
+  assert.match(map.version, /^beta\d{4}(?:-dev\.\d+)?$/);
   assert.equal(map.author, "Analytical_CN");
   assert.match(map.description, /Rust/);
   assert.ok(Number(map.versionCode) > 0);
@@ -114,11 +114,12 @@ test("licensing and update channel are AGPL-3.0 with GitHub update.json", () => 
   const prop = read("module.prop");
   assert.match(prop, /updateJson=https:\/\/raw\.githubusercontent\.com\/Analytical-CN\/Tailscaled-Next\/main\/update\.json/);
   const upd = JSON.parse(read("update.json"));
-  assert.equal(upd.version, "beta1004");
-  assert.equal(upd.versionCode, 1004);
-  assert.equal(upd.zipUrl, "https://github.com/Analytical-CN/Tailscaled-Next/releases/download/beta1004/Tailscaled-Next-beta1004.zip");
+  assert.equal(upd.version, "beta1005");
+  assert.equal(upd.versionCode, 100500);
+  assert.equal(upd.zipUrl, "https://github.com/Analytical-CN/Tailscaled-Next/releases/download/beta1005/Tailscaled-Next-beta1005.zip");
   assert.match(upd.changelog, /^https:\/\/raw\.githubusercontent\.com\/Analytical-CN\/Tailscaled-Next\/main\/CHANGELOG\.md$/);
   const changelog = read("CHANGELOG.md");
+  assert.match(changelog, /## beta1005/);
   assert.match(changelog, /## beta1004/);
   assert.match(changelog, /## beta1003/);
   assert.match(changelog, /## beta1002/);

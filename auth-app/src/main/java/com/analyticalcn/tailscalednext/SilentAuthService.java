@@ -56,6 +56,10 @@ public class SilentAuthService extends Service {
         }
     };
 
+    public static boolean isRunning() {
+        return instance != null;
+    }
+
     public static void trigger(String url, String providersCsv) {
         SilentAuthService svc = instance;
         if (svc == null) {

@@ -2,6 +2,15 @@
 
 本文件记录 Tailscaled Next 的版本变更与升级注意事项。安装与使用说明见 [README](README.md)，适用范围与验证记录见 [docs/scope.md](docs/scope.md) 与 [docs/verification-beta1001.md](docs/verification-beta1001.md)。
 
+## beta1004-dev.14 — 2026-12-21
+
+断连自愈修复（荣耀等 ROM 杀后台场景，dev 验证版，versionCode `100414`）：
+
+- **登录助手自动拉起**：`start_helper` 不再因 `pidof` 为空直接失败；顺序改为存活进程 TRIGGER 广播 → root `am start-foreground-service` 带 `auth_url/providers` 拉起 `.SilentAuthService` 并轮询进程存活 → 再次广播等待进程 → `LoginActivity` 带 `auth_url` 兜底（已保存 cookie 时 auto.js 自动完成并关闭）。守护 `ensure_helper_service` 每 300 s 检查助手存活，死亡即尝试拉起（ROM 拦截时 900 s 退避并写日志）。助手 APK：`AuthReceiver` 在服务实例为空时自行 `startForegroundService`；新增 `BootReceiver` 处理 `BOOT_COMPLETED` / `MY_PACKAGE_REPLACED`；`auto.js` 页面轮询 500/400→250/200 ms。
+- **自动恢复登录失败后自愈**：`trigger_auth` 触发即记录 `lastAttemptAt`；`check_auth` 在 `failed`（连续 3 次失败）满 300 s 后自动清零重试，不再永久停摆。
+- **后端卡死重启**：`maybe_restart_stuck_backend` 在 tailscaled 存活但后端持续 60 s 处于 `Starting/NoState` 或本地 API 不可用时重启 tailscaled，退避 60→600 s，恢复 `Running` 后重置。
+- 测试 Rust 37、Node 44。
+
 ## beta1005 — 2026-12-21
 
 正式版（versionCode `100500`，由已验证的 dev `beta1004-dev.13` 产物提升；版本号按正式通道递增）：

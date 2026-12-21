@@ -354,6 +354,12 @@ struct Daemon {
     last_dns_check_at: u64,
     /// (installed, at) cache for the login helper package scan.
     helper_cache: Option<(bool, u64)>,
+    /// Next proactive login-helper liveness check / restart attempt.
+    helper_ensure_at: u64,
+    /// Watchdog state for a tailscaled backend stuck outside Running.
+    stuck_since: u64,
+    stuck_restart_at: u64,
+    stuck_backoff_secs: u64,
 }
 
 impl Daemon {
@@ -766,22 +772,15 @@ impl Daemon {
         }
     }
 
-    /// ZUI blocks component starts from com.android.shell ("auto-run"), so the
-    /// daemon triggers the already-running helper process with an explicit
-    /// broadcast instead of starting its service.
-    fn start_helper(&self, url: &str) -> Result<(), String> {
-        if !self.helper_process_alive() {
-            return Err("登录助手未在后台运行，请先在桌面打开一次“Tailscaled Next 登录助手”完成账户绑定".into());
-        }
+    fn broadcast_helper_trigger(&self, url: &str, providers: &str) -> Result<(), String> {
         let action = format!("{}.TRIGGER", self.cfg.auth_package);
         let receiver = format!("{}/.AuthReceiver", self.cfg.auth_package);
-        let providers = self.cfg.auth_providers.join(",");
         let (code, out, err) = util::capture_timeout(
             8,
             Self::am_bin(),
             &[
                 "broadcast", "-a", &action, "-n", &receiver, "--es", "auth_url", url, "--es", "providers",
-                &providers,
+                providers,
             ],
         )?;
         let combined = format!("{} {}", out.trim(), err.trim());
@@ -794,6 +793,181 @@ impl Daemon {
             return Err(util::redact_line(&combined).chars().take(180).collect());
         }
         Ok(())
+    }
+
+    /// Start the persistent helper foreground service directly through root am.
+    /// Works even when the helper process was killed by the ROM (the service
+    /// reads auth_url/providers extras in onStartCommand); ZUI blocks shell
+    /// component starts, so callers still fall back to the broadcast path.
+    fn am_start_helper_service(&self, url: Option<&str>, providers: &str) -> Result<(), String> {
+        let comp = format!("{}/.SilentAuthService", self.cfg.auth_package);
+        let mut args: Vec<&str> = vec!["start-foreground-service", "--user", "0", "-n", &comp];
+        if let Some(u) = url {
+            if !u.is_empty() {
+                args.extend_from_slice(&["--es", "auth_url", u]);
+            }
+        }
+        if !providers.is_empty() {
+            args.extend_from_slice(&["--es", "providers", providers]);
+        }
+        let (code, out, err) = util::capture_timeout(8, Self::am_bin(), &args)?;
+        let combined = format!("{} {}", out.trim(), err.trim());
+        let started = code == 0
+            && (combined.contains("Starting service") || combined.contains("Started service"))
+            && !combined.contains("Error:")
+            && !combined.contains("Exception")
+            && !combined.contains("Permission Denial")
+            && !combined.contains("Unable to launch");
+        if !started {
+            return Err(util::redact_line(&combined).chars().take(180).collect());
+        }
+        for _ in 0..12 {
+            thread::sleep(Duration::from_millis(100));
+            if self.helper_process_alive() {
+                return Ok(());
+            }
+        }
+        Err("登录助手服务启动后进程未存活".into())
+    }
+
+    fn start_login_activity_auto(&self, url: &str) -> Result<(), String> {
+        let action = format!("{}.OPEN", self.cfg.auth_package);
+        let comp = format!("{}/.LoginActivity", self.cfg.auth_package);
+        let args: Vec<&str> = vec![
+            "start", "--user", "0", "-n", &comp, "-a", &action, "--es", "auth_url", url,
+        ];
+        let (code, out, err) = util::capture_timeout(8, Self::am_bin(), &args)?;
+        let combined = format!("{} {}", out.trim(), err.trim());
+        let launched = code == 0
+            && combined.contains("Starting:")
+            && !combined.contains("Error")
+            && !combined.contains("Exception")
+            && !combined.contains("Permission Denial");
+        if launched {
+            Ok(())
+        } else {
+            Err(util::redact_line(&combined).chars().take(180).collect())
+        }
+    }
+
+    /// Start silent re-auth. Order:
+    /// 1) broadcast TRIGGER to a live helper process (ZUI allows broadcasts to live apps)
+    /// 2) root `am start-foreground-service` with auth extras (revives a killed helper,
+    ///    including older helper APKs whose onStartCommand already accepts extras)
+    /// 3) broadcast again and wait for the process (new AuthReceiver starts the service itself)
+    /// 4) visible LoginActivity fallback (auto.js completes with saved cookies and closes)
+    fn start_helper(&self, url: &str) -> Result<(), String> {
+        let providers = self.cfg.auth_providers.join(",");
+        let mut errors: Vec<String> = Vec::new();
+        if self.helper_process_alive() {
+            match self.broadcast_helper_trigger(url, &providers) {
+                Ok(()) => return Ok(()),
+                Err(e) => {
+                    errors.push(format!("broadcast: {e}"));
+                    log_info(&format!("helper broadcast failed ({e}); trying service start"));
+                }
+            }
+        }
+        match self.am_start_helper_service(Some(url), &providers) {
+            Ok(()) => {
+                log_info("login helper service started via am start-foreground-service");
+                return Ok(());
+            }
+            Err(e) => {
+                errors.push(format!("service: {e}"));
+                log_info(&format!("helper service start failed: {e}"));
+            }
+        }
+        match self.broadcast_helper_trigger(url, &providers) {
+            Ok(()) => {
+                for _ in 0..8 {
+                    thread::sleep(Duration::from_millis(100));
+                    if self.helper_process_alive() {
+                        log_info("login helper started via broadcast");
+                        return Ok(());
+                    }
+                }
+                errors.push("broadcast: helper process did not start".into());
+            }
+            Err(e) => errors.push(format!("broadcast2: {e}")),
+        }
+        match self.start_login_activity_auto(url) {
+            Ok(()) => {
+                log_info("login helper activity started as fallback");
+                return Ok(());
+            }
+            Err(e) => errors.push(format!("activity: {e}")),
+        }
+        Err(errors.join("; "))
+    }
+
+    /// Keep the persistent helper alive when the ROM kills it (Honor/MagicOS etc).
+    /// Throttled: every 5 min while healthy, 15 min after a blocked start attempt.
+    fn ensure_helper_service(&mut self, now: u64) {
+        if !self.cfg.auto_auth || now < self.helper_ensure_at || !self.helper_installed() {
+            return;
+        }
+        if self.helper_process_alive() {
+            self.helper_ensure_at = now + 300;
+            return;
+        }
+        match self.am_start_helper_service(None, "") {
+            Ok(()) => {
+                log_info("login helper service proactively started");
+                self.helper_ensure_at = now + 300;
+            }
+            Err(e) => {
+                log_info(&format!("proactive login helper start unavailable: {e}"));
+                self.helper_ensure_at = now + 900;
+            }
+        }
+    }
+
+    /// Restart tailscaled when its backend stays stuck in Starting/NoState or
+    /// the local API is unavailable for over a minute (e.g. ROM network freeze).
+    fn maybe_restart_stuck_backend(&mut self, backend: Option<&str>, now: u64) -> bool {
+        let stuck = self.tailscaled.is_some()
+            && matches!(backend, None | Some("Starting") | Some("NoState"));
+        if !stuck {
+            if backend == Some("Running") {
+                self.stuck_backoff_secs = 60;
+            }
+            self.stuck_since = 0;
+            return false;
+        }
+        if self.stuck_since == 0 {
+            self.stuck_since = now;
+            return false;
+        }
+        if now.saturating_sub(self.stuck_since) < 60 || now < self.stuck_restart_at {
+            return false;
+        }
+        let state = backend.unwrap_or("unavailable");
+        log_info(&format!(
+            "backend stuck in {} for {}s; restarting tailscaled",
+            state,
+            now.saturating_sub(self.stuck_since)
+        ));
+        self.stop_tailscaled();
+        let ok = match self.spawn_tailscaled() {
+            Ok(()) => {
+                log_info("tailscaled restarted after stuck backend");
+                true
+            }
+            Err(e) => {
+                log_error(&format!("stuck backend restart failed: {e}"));
+                self.next_restart_at = now + self.backoff_secs.max(1);
+                false
+            }
+        };
+        self.stuck_since = 0;
+        self.stuck_restart_at = now + self.stuck_backoff_secs;
+        self.stuck_backoff_secs = (self.stuck_backoff_secs * 2).clamp(60, 600);
+        if ok {
+            self.last_backend = None;
+            self.lifecycle = "running".into();
+        }
+        ok
     }
 
     fn stop_helper(&self) {
@@ -952,6 +1126,8 @@ impl Daemon {
             self.save_auth();
             return;
         }
+        let now = util::now_secs();
+        self.auth.last_attempt_at = now;
         let st_auth_url = self
             .last_status
             .as_ref()
@@ -966,7 +1142,6 @@ impl Daemon {
                 return;
             }
         };
-        let now = util::now_secs();
         match self.start_helper(&url) {
             Ok(()) => {
                 self.auth.state = "attempting".into();
@@ -1069,7 +1244,16 @@ impl Daemon {
             return;
         }
         if self.auth.state == "failed" && self.auth.attempts >= 3 {
-            return;
+            if now.saturating_sub(self.auth.last_attempt_at) < 300 {
+                return;
+            }
+            log_info("auto login failed cooldown elapsed; retrying");
+            self.auth.state = "idle".into();
+            self.auth.attempts = 0;
+            self.auth.last_error.clear();
+            self.auth.cooldown_until = 0;
+            self.save_auth();
+            self.write_runtime();
         }
         if now < self.auth.cooldown_until {
             return;
@@ -2158,6 +2342,7 @@ impl Daemon {
                 }
             }
         }
+        self.ensure_helper_service(now);
         let status = if self.tailscaled.is_some() {
             localapi::status(&paths::socket_file(), 700).ok()
         } else {
@@ -2186,7 +2371,12 @@ impl Daemon {
                 _ => "degraded".into(),
             };
         }
+        let restarted_stuck = self.maybe_restart_stuck_backend(backend.as_deref(), now);
         self.write_runtime();
+        if restarted_stuck {
+            self.next_health_at = now + 1;
+            return;
+        }
         let urgent = matches!(backend.as_deref(), Some("NeedsLogin") | Some("Starting"))
             || backend.is_none()
             || self.auth.state == "attempting"
@@ -2439,6 +2629,10 @@ pub fn run(boot: bool) -> i32 {
         runtime_key: String::new(),
         last_dns_check_at: 0,
         helper_cache: None,
+        helper_ensure_at: 0,
+        stuck_since: 0,
+        stuck_restart_at: 0,
+        stuck_backoff_secs: 60,
     };
     if boot && enabled {
         d.set_wanted(true);
