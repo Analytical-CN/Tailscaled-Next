@@ -2,6 +2,26 @@
 
 本文件记录 Tailscaled Next 的版本变更与升级注意事项。安装与使用说明见 [README](README.md)，适用范围与验证记录见 [docs/scope.md](docs/scope.md) 与 [docs/verification-beta1001.md](docs/verification-beta1001.md)。
 
+## beta1004-dev.17 — 2026-12-21
+
+USB 偏好保留 ADB 接口 + 热部署重启竞态修复（dev 验证版，versionCode `100417`）：
+
+- `usbpref::apply_mode` 在应用默认 USB 配置前记录当前组合是否包含 ADB；部分 ROM（荣耀 MagicOS）会把当前 USB 组合整体替换为所选数据功能并去掉 ADB 接口。若应用前含 ADB、USB 调试仍开启且应用后丢失，则调用 `svc usb setFunctions <mode>,adb`（`none` 时为 `adb`）恢复当前组合，不改动已保存的默认偏好。
+- `lib/deploy-device.sh` 在 `nextd shutdown` 后等待旧守护释放 flock（最多 6 s，超时强制结束）再启动新守护，并以 `setsid` 拉起 `nextd boot`，避免旧进程仍持锁时新守护静默退出、导致设备无守护运行。
+- 测试 Rust 38 条（新增 `has_adb` 判断）、Node 46 条。
+## beta1004-dev.16 — 2026-12-21
+
+充电重应用收敛为仅作用于已保存选择（dev 验证版，versionCode `100416`）：
+
+- `reapply_usb_default_on_charge` 在 `next-settings.json` 未保存 `usbDefault` 时直接跳过并记录日志，不再回退套用系统当前默认；避免从未在 ADB 页选择过的设备（如荣耀默认 `none`）在充电时被改成仅充电、丢失 USB ADB 接口。ADB 页提示同步说明未保存时不改写。
+- 测试 Node 46 条（新增已保存选择才重应用断言）。
+## beta1004-dev.15 — 2026-12-21
+
+修复部分 ROM 下 tailscaled 启动即 panic、永不就绪（dev 验证版，versionCode `100415`）：
+
+- 根因（荣耀 PPG-AN00 / MagicOS，Android 17）：模块管理器用 `cwd=/dev/tmp`（已删除）、`TMPDIR=/dev/tmp`、无 `HOME` 的环境启动 `nextd`；Tailscale 1.106.5 `logpolicy.LogsDir` 找不到可写位置，启动即 `panic: no safe place found to store log state`，`nextd` 每 60 s 重试均 6 s 超时，tailscaled 从未就绪，表现为断连后无法自愈。
+- 修复：`escaped_command` 为所有托管子进程固定 `current_dir` 为模块数据目录，并注入可写的 `TS_LOGS_DIR=<data>/logs`、`HOME=<data>`、`TMPDIR=<data>/run/tmp`；`run()` 启动时同步归一化守护进程自身的 cwd/环境（`tailscale` CLI、`am` 等继承调用同样受益）。显式 `service_env` 项仍优先。
+- 测试 Node 45 条（新增子进程环境断言）。
 ## beta1004-dev.14 — 2026-12-21
 
 断连自愈修复（荣耀等 ROM 杀后台场景，dev 验证版，versionCode `100414`）：
@@ -85,7 +105,7 @@
 
 - 新增 `core/src/uevent.rs`：`NETLINK_KOBJECT_UEVENT` 监听 `power_supply` 的 `battery` / `usb` 事件（无周期轮询），过滤 `uevent_relevant`；读取 `/sys/class/power_supply/battery/status` 判断 `Charging`。
 - `nextd` 主循环将 uevent 套接字并入 `poll`（控制 socket + 信号管道 + uevent）；检测到非充电→充电的边沿（或守护启动时已处于充电）时，在后台线程通过 `usbpref::apply_mode` 再应用一次默认 USB 配置，并在 `nextd.log` 记录 `charging event ... re-applying` / `charging re-apply ok|failed`。
-- `usb-default` 成功后将选择保存到 `next-settings.json` 的 `usbDefault`（`config::save_usb_default`，非法值拒绝）；`usb-pref` 返回增加 `configured` 与 `chargeReapply=true`。未保存过配置时回退使用系统当前默认值。
+- `usb-default` 成功后将选择保存到 `next-settings.json` 的 `usbDefault`（`config::save_usb_default`，非法值拒绝）；`usb-pref` 返回增加 `configured` 与 `chargeReapply=true`。未保存过配置时充电重应用跳过（不擅自改变系统默认 USB 组合）。
 - ADB 页提示补充「充电时自动再应用一次已保存配置」；测试 Rust 34 条（新增 uevent 过滤/充电状态 2 条、config usbDefault 校验）、Node 41 条。
 
 ## beta1004-dev.5 — 2026-12-21

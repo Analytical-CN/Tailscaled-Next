@@ -108,3 +108,22 @@ test("helper auto-restarts when killed by the ROM and stuck backends are recycle
   assert.match(auto, /setTimeout\(step, 250\)/);
   assert.match(auto, /setTimeout\(step, 200\)/);
 });
+
+
+test("managed children get a writable working directory and Tailscale log dir", () => {
+  const daemon = read("core/src/daemon.rs");
+  assert.match(daemon, /cmd\.current_dir\(&data\)/);
+  assert.match(daemon, /cmd\.env\("TS_LOGS_DIR", &logs\)/);
+  assert.match(daemon, /cmd\.env\("HOME", &data\)/);
+  assert.match(daemon, /cmd\.env\("TMPDIR", &tmp\)/);
+  assert.match(daemon, /std::env::set_current_dir\(&data\)/);
+  assert.match(daemon, /std::env::set_var\("TS_LOGS_DIR", &logs\)/);
+  assert.match(daemon, /paths::run_dir\(\)\.join\("tmp"\)/);
+});
+
+
+test("charging USB re-apply only runs for a saved preference", () => {
+  const daemon = read("core/src/daemon.rs");
+  assert.match(daemon, /charging re-apply skipped \(\{reason\}\): no saved default USB preference/);
+  assert.doesNotMatch(daemon, /read_state\(\)[\s\S]{0,200}charging re-apply/);
+});

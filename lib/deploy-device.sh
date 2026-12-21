@@ -18,7 +18,18 @@ if [ -x "$LEGACY/control.sh" ]; then
   touch "$LEGACY/disable"
 fi
 if [ -x "$OLD/bin/nextd" ]; then "$OLD/bin/nextd" shutdown >/dev/null 2>&1 || true; fi
-sleep 1.5
+# Wait for the old daemon to release its flock; starting the new one while
+# the old process still holds it makes `nextd boot` exit silently and leaves
+# no daemon running until reboot.
+i=0
+while [ "$i" -lt 60 ] && pidof nextd >/dev/null 2>&1; do
+  sleep 0.1
+  i=$((i + 1))
+done
+if pidof nextd >/dev/null 2>&1; then
+  kill -9 $(pidof nextd) >/dev/null 2>&1 || true
+  sleep 0.2
+fi
 mkdir -p "$OLD"
 rm -rf "$OLD"/*
 cp -a "$STAGE"/. "$OLD"/
@@ -32,4 +43,8 @@ for op in START_FOREGROUND RUN_IN_BACKGROUND RUN_ANY_IN_BACKGROUND SYSTEM_ALERT_
 done
 cmd deviceidle whitelist +com.analyticalcn.tailscalednext >/dev/null 2>&1 || true
 rm -rf "$STAGE"
-"$OLD/bin/nextd" boot >/dev/null 2>&1 || true
+setsid "$OLD/bin/nextd" boot </dev/null >/dev/null 2>&1 &
+sleep 0.3
+if ! pidof nextd >/dev/null 2>&1; then
+  "$OLD/bin/nextd" boot </dev/null >/dev/null 2>&1 || true
+fi

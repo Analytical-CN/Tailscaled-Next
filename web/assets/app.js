@@ -381,7 +381,7 @@ function renderAdbPage() {
     const configured = typeof pref.configured === "string" && pref.configured ? pref.configured : "";
     const autoNote = configured
       ? `充电时自动再应用一次已保存配置：${usbPrefLabel(configured)}。`
-      : "充电时自动再应用一次当前系统默认配置。";
+      : "尚未保存默认配置；充电时不会自动改写 USB 组合，点选后才会保存并在充电时自动重应用。";
     prefHint.textContent = `点选即写入系统「默认 USB 配置」（与开发者选项同一项，由 UsbDeviceManager 持久化）。${base}${rndisNote}${autoNote}`;
   }
 

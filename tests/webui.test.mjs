@@ -256,6 +256,7 @@ test("ADB page selects the system default USB configuration through UsbDeviceMan
   assert.match(appJs, /UsbDeviceManager 持久化/);
   assert.match(appJs, /pref\.configured/);
   assert.match(appJs, /充电时自动再应用一次已保存配置/);
+  assert.match(appJs, /尚未保存默认配置；充电时不会自动改写 USB 组合/);
   assert.match(indexHtml, /power_supply uevent 自动再应用一次配置/);
   assert.match(css, /\.usb-pref-options\b/);
   assert.equal(logic.usbDefaultCommand("none"), `${logic.NEXTD} usb-default none`);

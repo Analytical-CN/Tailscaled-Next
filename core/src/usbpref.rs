@@ -119,8 +119,17 @@ fn svc_args(mode: &str) -> Vec<&str> {
 /// Apply the system default USB preference through UsbService's shell command
 /// (same framework setter as Developer options), then confirm by reading the
 /// framework dump. `none` clears the preference so unlock leaves charging-only.
+fn has_adb(state: &Value) -> bool {
+    state
+        .get("current")
+        .and_then(Value::as_str)
+        .map(|v| v.split('+').any(|f| f == "adb"))
+        .unwrap_or(false)
+}
+
 pub fn apply_mode(raw: &str) -> Result<Value, String> {
     let mode = parse_mode(raw)?;
+    let had_adb = read_state().map(|s| has_adb(&s)).unwrap_or(false);
     let (code, out, err) = util::capture_timeout(6, "svc", &svc_args(&mode))
         .map_err(|e| format!("设置默认 USB 配置失败：{e}"))?;
     let combined = format!("{} {}", out.trim(), err.trim());
@@ -143,6 +152,19 @@ pub fn apply_mode(raw: &str) -> Result<Value, String> {
             .and_then(Value::as_str)
             == Some(mode.as_str());
         if accepted {
+            let mut state = state.unwrap_or_else(|| json!({}));
+            // Some ROMs (Honor MagicOS) replace the whole USB composition with
+            // the chosen data function and drop the ADB interface. If ADB was
+            // present before and USB debugging is still on, restore it as part
+            // of the current composition without touching the saved default.
+            if had_adb && crate::adbd::usb_enabled() == Some(true) && !has_adb(&state) {
+                let funcs = if mode == "none" { "adb".to_string() } else { format!("{mode},adb") };
+                let _ = util::capture_timeout(6, "svc", &["usb", "setFunctions", &funcs]);
+                sleep(Duration::from_millis(150));
+                if let Ok(after) = read_state() {
+                    state = after;
+                }
+            }
             return Ok(json!({
                 "ok": true,
                 "message": format!("系统默认 USB 配置已设为：{}", label(&mode)),
@@ -187,6 +209,14 @@ mod tests {
 
         let multi = parse_dump("screen_unlocked_functions=MTP\nscreen_unlocked_functions=ADB\n");
         assert_eq!(multi["default"], "mtp+adb");
+    }
+
+    #[test]
+    fn detects_adb_in_current_functions() {
+        assert!(has_adb(&json!({"current": "mtp+adb"})));
+        assert!(has_adb(&json!({"current": "adb"})));
+        assert!(!has_adb(&json!({"current": "mtp"})));
+        assert!(!has_adb(&json!({})));
     }
 
     #[test]

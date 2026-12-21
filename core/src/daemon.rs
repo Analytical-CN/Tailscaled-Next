@@ -92,6 +92,22 @@ fn escaped_command(program: &Path, args: &[String], envs: &[(String, Option<Stri
     let mut cmd = Command::new(program);
     cmd.args(args);
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    // Some module managers launch nextd with a deleted working directory and
+    // an unusable TMPDIR/HOME (e.g. Honor MagicOS: cwd=/dev/tmp (deleted),
+    // TMPDIR=/dev/tmp, no HOME). Tailscale's logpolicy then finds no writable
+    // place and panics with "no safe place found to store log state", so
+    // tailscaled never reaches ready. Pin every managed child to the module
+    // data directory with writable TS_LOGS_DIR / HOME / TMPDIR defaults;
+    // explicit `envs` entries below still take precedence.
+    let data = paths::data_dir();
+    let logs = paths::log_dir();
+    let tmp = paths::run_dir().join("tmp");
+    let _ = fs::create_dir_all(&logs);
+    let _ = fs::create_dir_all(&tmp);
+    cmd.current_dir(&data);
+    cmd.env("TS_LOGS_DIR", &logs);
+    cmd.env("HOME", &data);
+    cmd.env("TMPDIR", &tmp);
     for (k, v) in envs {
         match v {
             Some(val) => {
@@ -2406,15 +2422,17 @@ impl Daemon {
         if !self.enabled || !self.wanted {
             return;
         }
-        let mut mode = self.cfg.usb_default.trim().to_string();
+        let mode = self.cfg.usb_default.trim().to_string();
+        // Only re-apply a preference the user explicitly chose in the ADB page.
+        // Falling back to the system default would switch USB composition on
+        // devices that never used this feature (e.g. Honor default "none"
+        // dropped the USB ADB interface while charging).
         if mode.is_empty() {
-            mode = crate::usbpref::read_state()
-                .ok()
-                .and_then(|s| s.get("default").and_then(Value::as_str).map(String::from))
-                .unwrap_or_default();
+            log_info(&format!("charging re-apply skipped ({reason}): no saved default USB preference"));
+            return;
         }
         if !crate::usbpref::MODES.contains(&mode.as_str()) {
-            log_info(&format!("charging re-apply skipped ({reason}): no valid default USB preference"));
+            log_info(&format!("charging re-apply skipped ({reason}): invalid default USB preference {mode}"));
             return;
         }
         log_info(&format!("charging event ({reason}): re-applying default USB preference {mode}"));
@@ -2543,6 +2561,18 @@ pub fn run(boot: bool) -> i32 {
         eprintln!("无法创建数据目录");
         return 1;
     }
+    // Normalize our own environment before any child or helper command is
+    // spawned: inherited cwd/TMPDIR/HOME may be invalid when a module manager
+    // starts us (see escaped_command).
+    let data = paths::data_dir();
+    let logs = paths::log_dir();
+    let tmp = paths::run_dir().join("tmp");
+    let _ = fs::create_dir_all(&logs);
+    let _ = fs::create_dir_all(&tmp);
+    let _ = std::env::set_current_dir(&data);
+    std::env::set_var("TS_LOGS_DIR", &logs);
+    std::env::set_var("HOME", &data);
+    std::env::set_var("TMPDIR", &tmp);
     // Single instance flock.
     let lock_path = paths::lock_file();
     let lock = match OpenOptions::new().create(true).write(true).open(&lock_path) {
