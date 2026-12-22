@@ -2436,9 +2436,24 @@ impl Daemon {
             return;
         }
         log_info(&format!("charging event ({reason}): re-applying default USB preference {mode}"));
-        thread::spawn(move || match crate::usbpref::apply_mode(&mode) {
-            Ok(_) => log_info(&format!("charging re-apply ok: {mode}")),
-            Err(e) => log_info(&format!("charging re-apply failed: {e}")),
+        thread::spawn(move || {
+            // Some ROMs clear the developer-options USB debugging switch on
+            // boot. Restore it *before* applying the default USB mode:
+            // usbpref::apply_mode only adds the ADB interface back when
+            // adb_enabled is already 1, so doing this afterwards would leave
+            // a charging-only composition with no ADB interface. Only act on
+            // a definite "off" reading; never guess when the switch is
+            // unreadable.
+            if crate::adbd::usb_enabled() == Some(false) {
+                match crate::adbd::set_usb_enabled(true) {
+                    Ok(()) => log_info("charging re-apply: USB debugging switch restored (adb_enabled=1)"),
+                    Err(e) => log_info(&format!("charging re-apply: failed to restore USB debugging: {e}")),
+                }
+            }
+            match crate::usbpref::apply_mode(&mode) {
+                Ok(_) => log_info(&format!("charging re-apply ok: {mode}")),
+                Err(e) => log_info(&format!("charging re-apply failed: {e}")),
+            }
         });
     }
 
@@ -2449,9 +2464,11 @@ impl Daemon {
         }
         let charge_fd = charge_events.as_ref().map(|e| e.fd()).unwrap_or(-1);
         let mut charging = crate::uevent::is_charging();
-        if charging {
-            self.reapply_usb_default_on_charge("startup");
-        }
+        // Re-apply once on every daemon start, not only while charging: ROMs
+        // that reset developer options on boot clear adb_enabled even when the
+        // device is running on battery. The charge edge below still covers
+        // plug-in later in the session.
+        self.reapply_usb_default_on_charge("startup");
         while !self.exit {
             let now = util::now_secs();
             let mut deadline = self.next_health_at.max(now + 1);

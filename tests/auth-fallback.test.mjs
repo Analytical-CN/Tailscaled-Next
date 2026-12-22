@@ -127,3 +127,27 @@ test("charging USB re-apply only runs for a saved preference", () => {
   assert.match(daemon, /charging re-apply skipped \(\{reason\}\): no saved default USB preference/);
   assert.doesNotMatch(daemon, /read_state\(\)[\s\S]{0,200}charging re-apply/);
 });
+
+test("charging re-apply restores USB debugging before applying the USB mode", () => {
+  const daemon = read("core/src/daemon.rs");
+  const fnBody = daemon.slice(
+    daemon.indexOf("fn reapply_usb_default_on_charge"),
+    daemon.indexOf("fn run_loop")
+  );
+  assert.match(fnBody, /adbd::usb_enabled\(\) == Some\(false\)/);
+  assert.match(fnBody, /adbd::set_usb_enabled\(true\)/);
+  // The switch must be restored before apply_mode so the ADB interface is
+  // kept in the composition; a reversed order regresses to charging-only.
+  assert.ok(
+    fnBody.indexOf("set_usb_enabled(true)") < fnBody.indexOf("apply_mode(&mode)"),
+    "USB debugging switch must be restored before apply_mode"
+  );
+});
+
+test("USB re-apply runs on daemon start even when not charging", () => {
+  const daemon = read("core/src/daemon.rs");
+  const loop = daemon.slice(daemon.indexOf("fn run_loop"));
+  assert.match(loop, /self\.reapply_usb_default_on_charge\("startup"\)/);
+  // No longer gated behind `if charging { ... }` on the startup path.
+  assert.doesNotMatch(loop, /if charging \{\s*self\.reapply_usb_default_on_charge\("startup"\)/);
+});
