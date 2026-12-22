@@ -7,7 +7,7 @@
 **无 VPN 图标的 root Tailscale 模块。** Rust 控制面 + 中文 WebUI + 登录过期自动恢复。
 在 KernelSU / SukiSU 环境下直接以 root 运行 `tailscaled`（原生 TUN），不注册 `VpnService`，状态栏没有 VPN 图标；登录过期时自动使用登录助手里保存的会话静默重连；`MODE=userspace` 由自研 Rust 转发桥接管 TUN 与 SOCKS5。
 
-> 模块 ID：`tailscaled-next` · 版本：`beta1005` · 作者：[Analytical_CN](https://github.com/Analytical-CN) · 仅 arm64-v8a · [AGPL-3.0](LICENSE)
+> 模块 ID：`tailscaled-next` · 版本：`beta1006` · 作者：[Analytical_CN](https://github.com/Analytical-CN) · 仅 arm64-v8a · [AGPL-3.0](LICENSE)
 >
 > 如果这个项目对你有帮助，希望你能支持作者继续开发（见文末「支持开发」）。
 
@@ -35,13 +35,13 @@
 - **稳定与自愈**：SIGCHLD 事件驱动 + 健康巡查（稳态 10 s，重启/登录恢复等过渡态 1 s）；托管子进程统一固定工作目录为模块数据目录并注入可写的 `TS_LOGS_DIR`/`HOME`/`TMPDIR`（避免部分 ROM 以无效 cwd/TMPDIR 启动守护导致 Tailscale 日志初始化 panic）；登录助手被杀后守护按「存活进程广播 → root 直接拉起前台服务（带 auth_url）→ 广播后校验进程 → LoginActivity 兜底」自动重启，并每 5 分钟检查保活（被 ROM 拦截时退避 15 分钟），登录助手 APK 增加开机/更新后自启接收器；自动恢复登录 3 次失败后 5 分钟自动重试；tailscaled 后端卡在 Starting/NoState 或本地 API 不可用超过 60 s 自动重启（退避 60–600 s）；tailscaled 启动带 `TS_DISABLE_FEATURE=captiveportal`，跳过每次完整 netcheck 里阻塞 `Starting → Running` 的 HTTP 门户探测（不使用 Tailscale 的门户告警）；tailscaled 崩溃 1–60 s 退避重启；web 面板自动拉起；Android 无 `/etc/resolv.conf` 时自动关闭 `accept-dns`，不再误报网络异常。服务停止并发执行（全部子进程先 SIGTERM 再统一等待），重启命令约 0.3 s 内返回。
 - **旧状态复用**：首次启动自动复制旧 `kernelsu-tailscaled` 的 `tailscaled.state`，沿用原节点身份与 IP；旧数据不删，可回滚。
 - **维持 ADB 调试（可选，默认关闭）**：在 ADB 页开启后，守护让 adbd 固定在设定端口（默认 `5354`）TCP 监听；重启或系统停掉 adbd 后自动恢复（2–60 s 退避重试）；不写入密钥、不自动配对，首次连接仍由系统弹窗授权；关闭时清除端口并重启 adbd。
-- **默认 USB 配置（ADB 页）**：直接读写系统 `UsbDeviceManager` 的默认 USB 偏好（与开发者选项「默认 USB 配置」同一项，`svc usb setScreenUnlockedFunctions` / `UsbManager.setScreenUnlockedFunctions`），可选仅充电 / 文件传输 MTP / 照片传输 PTP / MIDI / USB 网络共享 RNDIS（所选值同时保存到 `next-settings.json` 的 `usbDefault`）；由系统持久化并在插线解锁时应用；守护用 `NETLINK_KOBJECT_UEVENT` 监听 `power_supply` 的 battery/usb 事件，电池进入 `Charging` 时自动再应用一次已保存配置。本模块不常驻轮询、不接管 configfs。
+- **默认 USB 配置（ADB 页）**：直接读写系统 `UsbDeviceManager` 的默认 USB 偏好（与开发者选项「默认 USB 配置」同一项，`svc usb setScreenUnlockedFunctions` / `UsbManager.setScreenUnlockedFunctions`），可选仅充电 / 文件传输 MTP / 照片传输 PTP / MIDI / USB 网络共享 RNDIS（所选值同时保存到 `next-settings.json` 的 `usbDefault`）；由系统持久化并在插线解锁时应用；守护用 `NETLINK_KOBJECT_UEVENT` 监听 `power_supply` 的 battery/usb 事件，电池进入 `Charging` 时自动再应用一次已保存配置；守护启动与充电边沿重应用前，若系统 USB 调试开关（`adb_enabled`）被 ROM 明确清零则先恢复，再应用默认配置（仅当已保存 `usbDefault` 时；读不到开关状态不动作）。本模块不常驻轮询、不接管 configfs。
 - **USB 调试与静默授权（ADB 页）**：系统 USB 调试总开关（`adb_enabled`）；三段式静默 USB 调试 `off / privileged / all`——`privileged` 仅让经本模块 Tailscale 地址的连接免弹窗（USB 与局域网仍弹系统确认），`all` 关闭 adbd 密钥认证（高风险，仅建议临时使用）；默认 `off` 沿用系统 RSA 授权弹窗。
 - **隐藏登录助手**：默认无桌面图标、无最近任务；WebUI「打开登录助手」通过 root 显式启动；若 ROM 拦截后台拉起，会临时显示桌面图标兜底，打开后自动收起。
 
 ## 安装
 
-1. 从 [Releases](https://github.com/Analytical-CN/Tailscaled-Next/releases/latest) 下载 `Tailscaled-Next-beta1005.zip`。
+1. 从 [Releases](https://github.com/Analytical-CN/Tailscaled-Next/releases/latest) 下载 `Tailscaled-Next-beta1006.zip`。
 2. 在 KernelSU / SukiSU 管理器中刷入并重启（或直接用 `scripts/deploy.sh` 热部署到已连接设备）。
 3. 模块内置 `update.json` 更新通道，KernelSU 管理器可直接检查更新；支持 KernelSU 热安装协议（`KSU_HAS_HOT_INSTALL=true`，YukiSU / SukiSU Ultra 等）的管理器刷入后会立即切换模块并重启守护，无需重启设备。其它管理器仍走「镜像到活动目录 + 立即启动」流程。
 4. 旧 `kernelsu-tailscaled` 会被停止并标记 `disable`，其数据 `/data/adb/kernelsu-tailscaled` 保留；新数据在 `/data/adb/tailscaled-next`。
@@ -165,9 +165,9 @@ SOCKS_LISTEN=127.0.0.1:1055
 
 ```sh
 # 依赖：Rust 1.100 + aarch64-linux-android target + Android NDK + JDK17 + Android build-tools + Node
-bash scripts/build.sh          # 产物 build/Tailscaled-Next-beta1005.zip
-(cd core && cargo test)        # Rust 单测 37 条（控制面/生命周期/缓存/转发桥/ADB/USB/事件）
-node --test tests/*.test.mjs   # WebUI/模块/多提供方/DNS/隐藏/品牌/转发桥/adbd/USB 调试/自动恢复合并/ADB 页/支持开发/自适应轮询/自愈/启动环境/标签平衡断言 45 条
+bash scripts/build.sh          # 产物 build/Tailscaled-Next-beta1006.zip
+(cd core && cargo test)        # Rust 单测 38 条（控制面/生命周期/缓存/转发桥/ADB/USB/事件）
+node --test tests/*.test.mjs   # WebUI/模块/多提供方/DNS/隐藏/品牌/转发桥/adbd/USB 调试/自动恢复合并/ADB 页/支持开发/自适应轮询/自愈/启动环境/标签平衡断言 48 条
 bash scripts/deploy.sh         # 热部署到 USB 设备（默认 HA2A00BA）
 bash scripts/rollback.sh       # 回滚到 kernelsu-tailscaled
 ```

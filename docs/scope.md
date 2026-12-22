@@ -1,6 +1,6 @@
-# Tailscaled Next beta1005 — 适用范围与验收条件（版本化）
+# Tailscaled Next beta1006 — 适用范围与验收条件（版本化）
 
-版本：`beta1005`（2026-12-20，基于 beta1001 的验证记录；新增用户空间转发桥、维持 ADB 调试、USB 调试与静默授权）。任何失败先对照本文判定。
+版本：`beta1006`（2026-12-23，基于 beta1001 的验证记录；新增断连自愈增强、启动环境归一化、USB 调试开关开机/充电恢复）。任何失败先对照本文判定。
 
 ## 1. 适用范围（已知支持与限制）
 
@@ -105,3 +105,5 @@
 - 启动环境归一化（2026-12-21）：`escaped_command` 为所有托管子进程设置 `current_dir=<data>` 并注入 `TS_LOGS_DIR=<data>/logs`、`HOME=<data>`、`TMPDIR=<data>/run/tmp`（目录自动创建）；`run()` 启动时同样归一化守护自身 cwd 与环境。修复模块管理器以已删除工作目录 / 无效 TMPDIR / 无 HOME 启动 `nextd` 时 Tailscale `logpolicy.LogsDir` 触发 `panic: no safe place found to store log state`、tailscaled 永不就绪的问题（荣耀 PPG-AN00 MagicOS 实测）。
 
 - USB 偏好保留 ADB（2026-12-21 增补）：`usbpref::apply_mode` 应用前检测当前组合是否含 `adb`；若应用后当前组合丢失 ADB 且 `adb_enabled=1`，通过 `svc usb setFunctions <mode>,adb`（`none` 为 `adb`）恢复当前组合，不改写保存的默认偏好。热部署 `lib/deploy-device.sh` 等待旧 `nextd` 退出释放 flock 后再以 `setsid` 启动新守护。
+
+- USB 调试开关恢复（2026-12-23，beta1006）：`reapply_usb_default_on_charge` 在重应用默认 USB 配置前，若 `adbd::usb_enabled()` 明确返回 `Some(false)`（ROM 重启清零 `adb_enabled`），先 `set_usb_enabled(true)` 再 `usbpref::apply_mode`（顺序不可反，`apply_mode` 仅在 `adb_enabled=1` 时补 ADB 接口）；`run_loop` 启动时无条件调用一次（不再只在充电时），覆盖不充电开机；护栏为已保存 `usbDefault` 非空，读不到开关状态不动作。代价：用户主动关闭 USB 调试后，只要设备启动或开始充电且曾保存过默认 USB 配置，会被重新打开。Y700 dev.3 实测日志 `charging event (startup): re-applying default USB preference mtp` → `charging re-apply ok: mtp`。

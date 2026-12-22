@@ -1,6 +1,6 @@
 {
-  "version": "beta1005",
-  "versionCode": 100500,
-  "zipUrl": "https://github.com/Analytical-CN/Tailscaled-Next/releases/download/beta1005/Tailscaled-Next-beta1005.zip",
+  "version": "beta1006",
+  "versionCode": 100600,
+  "zipUrl": "https://github.com/Analytical-CN/Tailscaled-Next/releases/download/beta1006/Tailscaled-Next-beta1006.zip",
   "changelog": "https://raw.githubusercontent.com/Analytical-CN/Tailscaled-Next/main/CHANGELOG.md"
 }

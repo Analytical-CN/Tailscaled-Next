@@ -114,11 +114,12 @@ test("licensing and update channel are AGPL-3.0 with GitHub update.json", () => 
   const prop = read("module.prop");
   assert.match(prop, /updateJson=https:\/\/raw\.githubusercontent\.com\/Analytical-CN\/Tailscaled-Next\/main\/update\.json/);
   const upd = JSON.parse(read("update.json"));
-  assert.equal(upd.version, "beta1005");
-  assert.equal(upd.versionCode, 100500);
-  assert.equal(upd.zipUrl, "https://github.com/Analytical-CN/Tailscaled-Next/releases/download/beta1005/Tailscaled-Next-beta1005.zip");
+  assert.equal(upd.version, "beta1006");
+  assert.equal(upd.versionCode, 100600);
+  assert.equal(upd.zipUrl, "https://github.com/Analytical-CN/Tailscaled-Next/releases/download/beta1006/Tailscaled-Next-beta1006.zip");
   assert.match(upd.changelog, /^https:\/\/raw\.githubusercontent\.com\/Analytical-CN\/Tailscaled-Next\/main\/CHANGELOG\.md$/);
   const changelog = read("CHANGELOG.md");
+  assert.match(changelog, /## beta1006/);
   assert.match(changelog, /## beta1005/);
   assert.match(changelog, /## beta1004/);
   assert.match(changelog, /## beta1003/);

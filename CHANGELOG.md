@@ -2,6 +2,25 @@
 
 本文件记录 Tailscaled Next 的版本变更与升级注意事项。安装与使用说明见 [README](README.md)，适用范围与验证记录见 [docs/scope.md](docs/scope.md) 与 [docs/verification-beta1001.md](docs/verification-beta1001.md)。
 
+## beta1006 — 2026-12-23
+
+正式版（versionCode `100600`，由已验证的 dev `beta1006-dev.3` 产物提升）：
+
+- **断连自愈**：登录助手被杀后守护按「存活进程广播 → root 直接拉起前台服务（带 auth_url/providers）→ 广播并校验进程 → LoginActivity 兜底」四级拉起，每 5 分钟检查保活（被 ROM 拦截退避 15 分钟）；登录助手 APK 增加 `BootReceiver`（开机/更新后自启）与 `AuthReceiver` 自启服务；自动恢复登录 3 次失败 5 分钟后自动重试；`tailscaled` 后端持续 60 s Starting/NoState 或本地 API 不可用时自动重启（退避 60–600 s）。
+- **启动环境归一化**：托管子进程固定工作目录为模块数据目录并注入可写的 `TS_LOGS_DIR`/`HOME`/`TMPDIR`，修复部分 ROM（如荣耀 MagicOS）以已删除 cwd / 无效 TMPDIR 启动守护导致 Tailscale `logpolicy` 初始化 panic、`tailscaled` 永不就绪。
+- **USB 偏好与 ADB 保持**：`usbpref::apply_mode` 应用系统默认 USB 配置后，若 `adb_enabled=1` 且当前组合丢失 ADB，则 `svc usb setFunctions <mode>,adb` 恢复当前组合（不改保存的默认偏好）；充电重应用仅对已保存的 `usbDefault` 生效；守护开机与充电边沿重应用前，若 `adb_enabled` 明确为关闭则先恢复 USB 调试开关（仅在明确读到关闭时动作）。
+- **CLI 健壮性**：`nextd` 输出在管道提前关闭（如 `nextd status | head`）时忽略断管，不再触发 EPIPE panic。
+- **打包与发版链**：按框架规范 v0.3.1 整理——版本适配器按「基线 → 通道 → 序号」计算并迁移 `version-state/baseline.json`；部署目标逐行记录；部署后读取设备版本前等待 adb/尾网重连；行为脚本目录归位、工程差异外置到 `adapters/project.sh`、release 提升改用框架注入的 `FRAMEWORK_VERIFIED`，构建不再依赖工程父目录模板。
+- **发行说明**：Release 资产 `Tailscaled-Next-beta1006.zip` 由 dev 验证包仅替换 `module.prop` 与 `manifest.sha256` 再封装，其余成员逐字节一致；`update.json` 指向 `beta1006`（versionCode `100600`）；Rust 38 / Node 48 测试通过。
+
+## beta1006-dev.3 — 2026-12-23
+
+充电/开机恢复 USB 调试（dev 验证版，versionCode `100603`）：
+
+- `reapply_usb_default_on_charge` 在线程里先判断 `adbd::usb_enabled() == Some(false)` 才调用 `set_usb_enabled(true)`（仅在明确读到关闭时恢复，读不到不猜），**再** `apply_mode`——顺序不可反，否则应用后可能退化成无 ADB 接口；护栏复用已保存 `usbDefault` 非空。
+- `run_loop` 启动时无条件调用一次 `reapply_usb_default_on_charge("startup")`（去掉仅充电门槛），覆盖设备不充电开机也被 ROM 清零 `adb_enabled` 的情况；充电边沿仍走 uevent。
+- 测试 Node 48（新增恢复顺序、开机调用两条断言）。
+
 ## beta1006-dev.2 — 2026-12-22
 
 按框架规范 v0.3.1 严格整理打包链条（dev 验证版，versionCode `100602`）：
