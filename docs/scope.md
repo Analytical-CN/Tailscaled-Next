@@ -107,3 +107,5 @@
 - USB 偏好保留 ADB（2026-12-21 增补）：`usbpref::apply_mode` 应用前检测当前组合是否含 `adb`；若应用后当前组合丢失 ADB 且 `adb_enabled=1`，通过 `svc usb setFunctions <mode>,adb`（`none` 为 `adb`）恢复当前组合，不改写保存的默认偏好。热部署 `lib/deploy-device.sh` 等待旧 `nextd` 退出释放 flock 后再以 `setsid` 启动新守护。
 
 - USB 调试开关恢复（2026-12-23，beta1006）：`reapply_usb_default_on_charge` 在重应用默认 USB 配置前，若 `adbd::usb_enabled()` 明确返回 `Some(false)`（ROM 重启清零 `adb_enabled`），先 `set_usb_enabled(true)` 再 `usbpref::apply_mode`（顺序不可反，`apply_mode` 仅在 `adb_enabled=1` 时补 ADB 接口）；`run_loop` 启动时无条件调用一次（不再只在充电时），覆盖不充电开机；护栏为已保存 `usbDefault` 非空，读不到开关状态不动作。代价：用户主动关闭 USB 调试后，只要设备启动或开始充电且曾保存过默认 USB 配置，会被重新打开。Y700 dev.3 实测日志 `charging event (startup): re-applying default USB preference mtp` → `charging re-apply ok: mtp`。
+
+- 尾网节点列表（2026-12-23，beta1007-dev.1）：`status.peers` 从 Tailscale 本地状态 `Peer` 投影（`name/host/online/ipv4/direct/relay/os/lastSeen`；在线在前、名称升序；`CurAddr` 非空记为直连），WebUI 状态页「尾网节点」卡渲染并支持复制 IP；字段只用 `textContent` 写入 DOM；不进 `probe-cache.json`、不写 `nextd.log`。

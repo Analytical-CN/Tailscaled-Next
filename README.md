@@ -32,6 +32,7 @@
 - **手动更新引擎**：检查官方最新版本 → 下载并 SHA-256/版本校验 → 原子切换 → 失败自动回滚；可一键恢复内置兼容引擎。
 - **局域网模式**：`自动` / `本地优先` / `Tailscale` 三选一（依赖兼容引擎的 `KST_LOCAL_LAN_TUN` / `KST_LAN_MODE`）。
 - **用户空间模式可用（Rust 转发桥）**：`MODE=userspace` 时 `tailscaled` 以 `--tun=userspace-networking --socks5-server` 运行，自研 `nextd _tun-bridge` 子进程建 TUN、把 `100.64.0.0/10` 路由（table 52，rule 5270，metric 5）接进来并在本地转成 SOCKS5 连接；桥退出自动删路由/网卡，崩溃由 `nextd` 看门狗 1–60 s 退避重启；配置改动可热切换模式（守护重载并重启运行时）。
+- **尾网节点列表**：状态页列出 Tailnet 内其他设备（在线状态、尾网 IPv4、直连/中继节点、系统），可一键复制 IP；只读投影 `status.peers`，不写日志、不进缓存。
 - **稳定与自愈**：SIGCHLD 事件驱动 + 健康巡查（稳态 10 s，重启/登录恢复等过渡态 1 s）；托管子进程统一固定工作目录为模块数据目录并注入可写的 `TS_LOGS_DIR`/`HOME`/`TMPDIR`（避免部分 ROM 以无效 cwd/TMPDIR 启动守护导致 Tailscale 日志初始化 panic）；登录助手被杀后守护按「存活进程广播 → root 直接拉起前台服务（带 auth_url）→ 广播后校验进程 → LoginActivity 兜底」自动重启，并每 5 分钟检查保活（被 ROM 拦截时退避 15 分钟），登录助手 APK 增加开机/更新后自启接收器；自动恢复登录 3 次失败后 5 分钟自动重试；tailscaled 后端卡在 Starting/NoState 或本地 API 不可用超过 60 s 自动重启（退避 60–600 s）；tailscaled 启动带 `TS_DISABLE_FEATURE=captiveportal`，跳过每次完整 netcheck 里阻塞 `Starting → Running` 的 HTTP 门户探测（不使用 Tailscale 的门户告警）；tailscaled 崩溃 1–60 s 退避重启；web 面板自动拉起；Android 无 `/etc/resolv.conf` 时自动关闭 `accept-dns`，不再误报网络异常。服务停止并发执行（全部子进程先 SIGTERM 再统一等待），重启命令约 0.3 s 内返回。
 - **旧状态复用**：首次启动自动复制旧 `kernelsu-tailscaled` 的 `tailscaled.state`，沿用原节点身份与 IP；旧数据不删，可回滚。
 - **维持 ADB 调试（可选，默认关闭）**：在 ADB 页开启后，守护让 adbd 固定在设定端口（默认 `5354`）TCP 监听；重启或系统停掉 adbd 后自动恢复（2–60 s 退避重试）；不写入密钥、不自动配对，首次连接仍由系统弹窗授权；关闭时清除端口并重启 adbd。
@@ -91,7 +92,7 @@ $M logs            # 脱敏日志（含 tun-bridge.log）
 $M diagnostics     # 详细诊断（慢路径）
 ```
 
-数据目录 `/data/adb/tailscaled-next`：`tailscaled.state`、`config/module.conf`、`config/next-settings.json`、`config/lan-mode`、`logs/`（`nextd.log` / `tailscaled.log` / `tun-bridge.log` / `web.log`）、`run/`、`engines/`、`engine-current` 等。配置文件格式与旧模块兼容；`status` 里 `userspaceTun` 字段给出桥的运行状态、TUN 名、路由与 PID，`adbd` 字段给出 `enabled / port / listening / state / pid / connectCommand / lastError` 以及 USB 调试/静默策略字段 `usbDebugging / silent / silentActive / proxyRunning / backendPort / secureOverride / autoAuthorized / lastAutoHost / lastAutoAt / policyError`。
+数据目录 `/data/adb/tailscaled-next`：`tailscaled.state`、`config/module.conf`、`config/next-settings.json`、`config/lan-mode`、`logs/`（`nextd.log` / `tailscaled.log` / `tun-bridge.log` / `web.log`）、`run/`、`engines/`、`engine-current` 等。配置文件格式与旧模块兼容；`status` 里 `peers` 给出尾网节点列表（`name / host / online / ipv4 / direct / relay / os / lastSeen`），`userspaceTun` 字段给出桥的运行状态、TUN 名、路由与 PID，`adbd` 字段给出 `enabled / port / listening / state / pid / connectCommand / lastError` 以及 USB 调试/静默策略字段 `usbDebugging / silent / silentActive / proxyRunning / backendPort / secureOverride / autoAuthorized / lastAutoHost / lastAutoAt / policyError`。
 
 ## 维持 ADB 调试（可选，默认关闭）
 
@@ -166,8 +167,8 @@ SOCKS_LISTEN=127.0.0.1:1055
 ```sh
 # 依赖：Rust 1.100 + aarch64-linux-android target + Android NDK + JDK17 + Android build-tools + Node
 bash scripts/build.sh          # 产物 build/Tailscaled-Next-beta1006.zip
-(cd core && cargo test)        # Rust 单测 38 条（控制面/生命周期/缓存/转发桥/ADB/USB/事件）
-node --test tests/*.test.mjs   # WebUI/模块/多提供方/DNS/隐藏/品牌/转发桥/adbd/USB 调试/自动恢复合并/ADB 页/支持开发/自适应轮询/自愈/启动环境/标签平衡断言 48 条
+(cd core && cargo test)        # Rust 单测 39 条（控制面/生命周期/缓存/转发桥/ADB/USB/事件）
+node --test tests/*.test.mjs   # WebUI/模块/多提供方/DNS/隐藏/品牌/转发桥/adbd/USB 调试/自动恢复合并/ADB 页/支持开发/自适应轮询/自愈/启动环境/标签平衡断言 49 条
 bash scripts/deploy.sh         # 热部署到 USB 设备（默认 HA2A00BA）
 bash scripts/rollback.sh       # 回滚到 kernelsu-tailscaled
 ```

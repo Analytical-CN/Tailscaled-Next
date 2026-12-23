@@ -385,3 +385,19 @@ test("auto-restore counter triggers the support sheet once at five successes", (
   assert.match(appJs, /maybePromptDonate\(\);/);
   assert.match(appJs, /function maybePromptDonate\(\)/);
 });
+
+test("status page lists tailnet peers on the home page with a copy action", () => {
+  assert.match(indexHtml, /id="peers-card"/);
+  assert.match(indexHtml, /id="peers-list"/);
+  assert.match(indexHtml, /id="peers-badge"/);
+  assert.match(appJs, /function renderPeers\(/);
+  assert.match(appJs, /status\?\.peers/);
+  assert.match(appJs, /dataset\.act = "copy-peer"/);
+  assert.match(appJs, /if \(act === "copy-peer"\)/);
+  // Peer-supplied strings (hostnames, OS names) must be rendered as text,
+  // never injected as HTML.
+  const fnBody = appJs.slice(appJs.indexOf("function renderPeers("), appJs.indexOf("function renderEnginePage("));
+  assert.doesNotMatch(fnBody, /innerHTML/);
+  assert.match(fnBody, /textContent = p\.name \|\| p\.host/);
+  assert.match(css, /\.peer\.online \.peer-dot/);
+});

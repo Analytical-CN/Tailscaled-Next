@@ -169,6 +169,57 @@ fn read_auth(runtime: &Value) -> Value {
         .unwrap_or_else(|| json!({}))
 }
 
+/// Project the Tailscale status `Peer` map into the small, display-only list
+/// the WebUI renders: names, reachability and connection path only. Node
+/// keys and any other private material are never copied out.
+fn project_peers(st: &Value) -> Vec<Value> {
+    let Some(map) = st.get("Peer").and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    let mut out: Vec<Value> = map
+        .values()
+        .filter_map(|p| {
+            let host = p.get("HostName").and_then(Value::as_str).unwrap_or("").to_string();
+            let dns_name = p
+                .get("DNSName")
+                .and_then(Value::as_str)
+                .map(|s| s.trim_end_matches('.').to_string())
+                .unwrap_or_default();
+            let name = if dns_name.is_empty() { host.clone() } else { dns_name.clone() };
+            if name.is_empty() {
+                return None;
+            }
+            let ipv4 = p
+                .get("TailscaleIPs")
+                .and_then(Value::as_array)
+                .and_then(|a| a.iter().filter_map(Value::as_str).find(|s| s.contains('.') && !s.contains(':')))
+                .map(String::from);
+            let online = p.get("Online").and_then(Value::as_bool).unwrap_or(false);
+            let direct = p.get("CurAddr").and_then(Value::as_str).map(|s| !s.is_empty()).unwrap_or(false);
+            Some(json!({
+                "name": name,
+                "host": host,
+                "online": online,
+                "ipv4": ipv4,
+                "direct": direct,
+                "relay": p.get("Relay").and_then(Value::as_str).unwrap_or(""),
+                "os": p.get("OS").and_then(Value::as_str).unwrap_or(""),
+                "lastSeen": p.get("LastSeen").and_then(Value::as_str).unwrap_or(""),
+            }))
+        })
+        .collect();
+    out.sort_by(|a, b| {
+        let pa = a.get("online").and_then(Value::as_bool).unwrap_or(false);
+        let pb = b.get("online").and_then(Value::as_bool).unwrap_or(false);
+        pb.cmp(&pa).then_with(|| {
+            let na = a.get("name").and_then(Value::as_str).unwrap_or("").to_lowercase();
+            let nb = b.get("name").and_then(Value::as_str).unwrap_or("").to_lowercase();
+            na.cmp(&nb)
+        })
+    });
+    out
+}
+
 fn adbd_connect_command(ipv4: Option<&str>, port: u16) -> Option<String> {
     ipv4.filter(|s| !s.is_empty()).map(|ip| format!("adb connect {ip}:{port}"))
 }
@@ -239,6 +290,7 @@ pub fn collect() -> Value {
     let mut key_expired = false;
     let mut auth_url_present = false;
     let mut self_ips: Vec<String> = Vec::new();
+    let mut peer_list: Vec<Value> = Vec::new();
     if let Some(st) = &status_value {
         backend = st.get("BackendState").and_then(Value::as_str).map(String::from);
         auth_url_present = st.get("AuthURL").and_then(Value::as_str).map(|s| !s.is_empty()).unwrap_or(false);
@@ -285,6 +337,7 @@ pub fn collect() -> Value {
                 }
             }
         }
+        peer_list = project_peers(st);
     }
 
     let display_hostname = dns_name
@@ -487,6 +540,7 @@ pub fn collect() -> Value {
         "ipv6": ipv6,
         "peersOnline": peers_online,
         "peersTotal": peers_total,
+        "peers": peer_list,
         "keyExpiry": key_expiry,
         "keyExpiryDays": key_expiry_days,
         "keyExpired": key_expired,
@@ -814,4 +868,30 @@ mod tests {
         assert_eq!(util::redact_line("tskey-auth-abc"), "[REDACTED sensitive log entry]");
         assert_eq!(util::redact_line("plain line"), "plain line");
     }
+
+    #[test]
+    fn project_peers_extracts_display_fields_and_sorts_online_first() {
+        let st = json!({
+            "Peer": {
+                "a": {"HostName": "zzz", "DNSName": "zzz.tail.ts.net.", "Online": false,
+                      "TailscaleIPs": ["100.64.0.2", "fd7a::2"], "Relay": "hkg", "CurAddr": "",
+                      "OS": "android", "LastSeen": "2026-12-22T00:00:00Z", "PrivateKey": "secret"},
+                "b": {"HostName": "alpha", "DNSName": "alpha.tail.ts.net.", "Online": true,
+                      "TailscaleIPs": ["fd7a::1", "100.64.0.1"], "Relay": "hkg", "CurAddr": "1.2.3.4:41641",
+                      "OS": "linux"}
+            }
+        });
+        let peers = project_peers(&st);
+        assert_eq!(peers.len(), 2);
+        assert_eq!(peers[0]["name"], "alpha.tail.ts.net");
+        assert_eq!(peers[0]["ipv4"], "100.64.0.1");
+        assert_eq!(peers[0]["online"], true);
+        assert_eq!(peers[0]["direct"], true);
+        assert_eq!(peers[1]["online"], false);
+        assert_eq!(peers[1]["direct"], false);
+        assert_eq!(peers[1]["name"], "zzz.tail.ts.net");
+        assert!(!peers[1].to_string().contains("secret"));
+        assert_eq!(project_peers(&json!({})).len(), 0);
+    }
+
 }

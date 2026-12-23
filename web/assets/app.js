@@ -236,6 +236,51 @@ function renderStatusPage() {
   $("about-ver").textContent = `${status?.moduleVersion || "beta1004"} · by Analytical_CN`;
   const restoreCount = Number(auth.successCount || 0);
   $("support-sub").textContent = restoreCount > 0 ? `已自动恢复登录 ${restoreCount} 次 · 自愿赞助` : "自愿赞助，不影响任何功能";
+  renderPeers();
+}
+
+function renderPeers() {
+  const list = $("peers-list");
+  const badge = $("peers-badge");
+  const empty = $("peers-empty");
+  if (!list || !badge || !empty) return;
+  clearChildren(list);
+  const peers = Array.isArray(status?.peers) ? status.peers.filter((p) => p && typeof p === "object") : [];
+  const online = peers.filter((p) => p.online === true).length;
+  badge.textContent = peers.length ? `在线 ${online} / ${peers.length}` : "—";
+  badge.className = `pill${peers.length && online === peers.length ? " ok" : peers.length ? " warn" : ""}`;
+  empty.hidden = !status || peers.length > 0;
+  for (const p of peers) {
+    const li = document.createElement("li");
+    li.className = p.online ? "peer online" : "peer";
+    const dot = document.createElement("span");
+    dot.className = "peer-dot";
+    dot.setAttribute("aria-hidden", "true");
+    const main = document.createElement("div");
+    main.className = "peer-main";
+    const name = document.createElement("strong");
+    name.textContent = p.name || p.host || "未命名节点";
+    const meta = document.createElement("span");
+    meta.className = "muted small";
+    const bits = [];
+    if (p.ipv4) bits.push(p.ipv4);
+    if (p.online) bits.push(p.direct ? "直连" : p.relay ? `中继 ${p.relay}` : "在线");
+    else bits.push(p.lastSeen ? `离线 · ${String(p.lastSeen).slice(0, 10)}` : "离线");
+    if (p.os) bits.push(p.os);
+    meta.textContent = bits.join(" · ");
+    main.append(name, meta);
+    li.append(dot, main);
+    if (p.ipv4) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn small";
+      btn.dataset.act = "copy-peer";
+      btn.dataset.ip = p.ipv4;
+      btn.textContent = "复制 IP";
+      li.appendChild(btn);
+    }
+    list.appendChild(li);
+  }
 }
 
 function renderEnginePage() {
@@ -771,6 +816,20 @@ function bindEvents() {
         busyLabel = "正在复制…";
         renderAll();
         handleAction("copy-ip").finally(() => { busy = false; busyLabel = ""; renderAll(); });
+        return;
+      }
+      if (act === "copy-peer") {
+        const ip = target.dataset.ip || "";
+        if (!ip) return;
+        void (async () => {
+          try {
+            if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(ip);
+            else throw new Error("剪贴板不可用");
+            setNotice(`已复制节点 IP：${ip}`);
+          } catch (e) {
+            setNotice(`复制失败：${e.message || e}`, true);
+          }
+        })();
         return;
       }
       void handleAction(act);

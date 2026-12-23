@@ -2,6 +2,14 @@
 
 本文件记录 Tailscaled Next 的版本变更与升级注意事项。安装与使用说明见 [README](README.md)，适用范围与验证记录见 [docs/scope.md](docs/scope.md) 与 [docs/verification-beta1001.md](docs/verification-beta1001.md)。
 
+## beta1007-dev.1 — 2026-12-23
+
+尾网节点列表（dev 验证版，versionCode `100701`）：
+
+- `status` 新增 `peers` 数组：从 Tailscale 本地状态的 `Peer` 映射投影出 `name / host / online / ipv4 / direct / relay / os / lastSeen`（在线在前、按名称排序）；只复制展示所需字段，不含节点密钥等私有材料，不进 probe 缓存、不写日志。
+- WebUI 状态页新增「尾网节点」卡：每台设备显示在线状态点、名称、尾网 IPv4、直连或中继节点、系统，可一键「复制 IP」；节点名等字段一律用文本节点渲染，避免名称注入 HTML。
+- 测试 Rust 39、Node 49。
+
 ## beta1006 — 2026-12-23
 
 正式版（versionCode `100600`，由已验证的 dev `beta1006-dev.3` 产物提升）：
