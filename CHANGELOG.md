@@ -2,6 +2,15 @@
 
 本文件记录 Tailscaled Next 的版本变更与升级注意事项。安装与使用说明见 [README](README.md)，适用范围与验证记录见 [docs/scope.md](docs/scope.md) 与 [docs/verification-beta1001.md](docs/verification-beta1001.md)。
 
+## beta1007-dev.2 — 2026-12-23
+
+问题归因诊断（dev 验证版，versionCode `100702`）：
+
+- `status` 新增 `diagnosis`：`cause`（`ok / network / dns / account / engine / config / adb / starting / unknown / none`）+ `label / summary / advice / evidence`；只用已有证据（Health 原文、后端状态、鉴权状态、diagnostics 项），不新增网络探测。
+- 判定顺序：配置错误 → 引擎（守护/进程/本地 API/网卡/转发桥/引擎无效）→ DNS（`lookup`、`no such host`、`server misbehaving` 等，先于通用网络关键词）→ 网络（`health_is_network` 关键词及 `x509`、`intercepted`、`connection refused`、`controlplane`）→ 账号（`NeedsLogin` / 密钥过期 / 待审批，附自动登录状态与最近错误）→ 启动中（`Starting/NoState`）→ ADB → 未归类；`ok/stopped/disabled` 不算故障。匹配不了明确返回「未归类」，不猜。
+- 状态页连接信息卡新增「诊断」行（显示归因标签，悬停看摘要）；`nextd diagnostics` 报告顶部新增「归因 / 建议 / 依据」。
+- 测试 Rust 40、Node 50。
+
 ## beta1007-dev.1 — 2026-12-23
 
 尾网节点列表（dev 验证版，versionCode `100701`）：

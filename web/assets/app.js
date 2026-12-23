@@ -227,6 +227,12 @@ function renderStatusPage() {
   $("f-hostname").textContent = status?.hostname || "—";
   $("f-tailnet").textContent = status?.tailnet || "—";
   $("f-peers").textContent = status ? `${status.peersOnline ?? 0} / ${status.peersTotal ?? 0}` : "—";
+  const diag = status?.diagnosis;
+  const diagCell = $("f-diag");
+  if (diagCell) {
+    diagCell.textContent = diag?.label || "—";
+    diagCell.title = diag?.summary || "";
+  }
   const exp = expiryText(status);
   $("f-expiry").textContent = status?.keyExpiry ? `${exp}（${status.keyExpiry.slice(0, 10)}）` : exp;
   $("f-lan").textContent = lanLabel(status?.lanMode);

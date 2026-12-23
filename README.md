@@ -27,7 +27,7 @@
 
 - **无 VPN 图标**：root 直接运行原生 TUN，`--tun=tailscale0`，不占系统 VPN 槽位。
 - **秒开 WebUI**：`status` p50 **11 ms**（旧模块 608 ms），`web-ensure` 9 ms，`web-restart` 40 ms；首屏先用本地快照绘制再刷新。
-- **结论式状态页**：直接显示「运行正常 / 登录已过期 / 正在自动恢复登录… / 网络连接异常 / 服务未运行」及原因；复杂检查收进「设置 → 详细诊断与日志」。
+- **结论式状态页**：直接显示「运行正常 / 登录已过期 / 正在自动恢复登录… / 网络连接异常 / 服务未运行」及原因；并在连接信息里给出一行**问题归因**（网络 / DNS / 账号 / 引擎 / 配置 / ADB / 启动中 / 正常，基于 Health 原文与诊断项，匹配不了就标「未归类」不硬猜）；复杂检查收进「设置 → 详细诊断与日志」。
 - **登录过期自动静默恢复**：支持 **Microsoft / Google / GitHub**（Apple、Passkey 不参与自动点击）；按提供方顺序尝试，遇到密码/邮箱输入页自动切换下一个，不会代填凭据；失败退避重试，全部失败才提示手动登录。每次恢复成功累计计数（`status.auth.successCount`），第 5 次成功后在 WebUI 自动弹出一次支持开发提示。
 - **手动更新引擎**：检查官方最新版本 → 下载并 SHA-256/版本校验 → 原子切换 → 失败自动回滚；可一键恢复内置兼容引擎。
 - **局域网模式**：`自动` / `本地优先` / `Tailscale` 三选一（依赖兼容引擎的 `KST_LOCAL_LAN_TUN` / `KST_LAN_MODE`）。
@@ -92,7 +92,7 @@ $M logs            # 脱敏日志（含 tun-bridge.log）
 $M diagnostics     # 详细诊断（慢路径）
 ```
 
-数据目录 `/data/adb/tailscaled-next`：`tailscaled.state`、`config/module.conf`、`config/next-settings.json`、`config/lan-mode`、`logs/`（`nextd.log` / `tailscaled.log` / `tun-bridge.log` / `web.log`）、`run/`、`engines/`、`engine-current` 等。配置文件格式与旧模块兼容；`status` 里 `peers` 给出尾网节点列表（`name / host / online / ipv4 / direct / relay / os / lastSeen`），`userspaceTun` 字段给出桥的运行状态、TUN 名、路由与 PID，`adbd` 字段给出 `enabled / port / listening / state / pid / connectCommand / lastError` 以及 USB 调试/静默策略字段 `usbDebugging / silent / silentActive / proxyRunning / backendPort / secureOverride / autoAuthorized / lastAutoHost / lastAutoAt / policyError`。
+数据目录 `/data/adb/tailscaled-next`：`tailscaled.state`、`config/module.conf`、`config/next-settings.json`、`config/lan-mode`、`logs/`（`nextd.log` / `tailscaled.log` / `tun-bridge.log` / `web.log`）、`run/`、`engines/`、`engine-current` 等。配置文件格式与旧模块兼容；`status` 里 `diagnosis` 给出问题归因（`cause / label / summary / advice / evidence`），`peers` 给出尾网节点列表（`name / host / online / ipv4 / direct / relay / os / lastSeen`），`userspaceTun` 字段给出桥的运行状态、TUN 名、路由与 PID，`adbd` 字段给出 `enabled / port / listening / state / pid / connectCommand / lastError` 以及 USB 调试/静默策略字段 `usbDebugging / silent / silentActive / proxyRunning / backendPort / secureOverride / autoAuthorized / lastAutoHost / lastAutoAt / policyError`。
 
 ## 维持 ADB 调试（可选，默认关闭）
 
@@ -167,8 +167,8 @@ SOCKS_LISTEN=127.0.0.1:1055
 ```sh
 # 依赖：Rust 1.100 + aarch64-linux-android target + Android NDK + JDK17 + Android build-tools + Node
 bash scripts/build.sh          # 产物 build/Tailscaled-Next-beta1006.zip
-(cd core && cargo test)        # Rust 单测 39 条（控制面/生命周期/缓存/转发桥/ADB/USB/事件）
-node --test tests/*.test.mjs   # WebUI/模块/多提供方/DNS/隐藏/品牌/转发桥/adbd/USB 调试/自动恢复合并/ADB 页/支持开发/自适应轮询/自愈/启动环境/标签平衡断言 49 条
+(cd core && cargo test)        # Rust 单测 40 条（控制面/生命周期/缓存/转发桥/ADB/USB/事件）
+node --test tests/*.test.mjs   # WebUI/模块/多提供方/DNS/隐藏/品牌/转发桥/adbd/USB 调试/自动恢复合并/ADB 页/支持开发/自适应轮询/自愈/启动环境/标签平衡断言 50 条
 bash scripts/deploy.sh         # 热部署到 USB 设备（默认 HA2A00BA）
 bash scripts/rollback.sh       # 回滚到 kernelsu-tailscaled
 ```

@@ -401,3 +401,10 @@ test("status page lists tailnet peers on the home page with a copy action", () =
   assert.match(fnBody, /textContent = p\.name \|\| p\.host/);
   assert.match(css, /\.peer\.online \.peer-dot/);
 });
+
+test("status page shows the coarse diagnosis label from status.diagnosis", () => {
+  assert.match(indexHtml, /<dt>诊断<\/dt><dd id="f-diag">/);
+  assert.match(appJs, /status\?\.diagnosis/);
+  assert.match(appJs, /diagCell\.textContent = diag\?\.label/);
+  assert.match(appJs, /diagCell\.title = diag\?\.summary/);
+});

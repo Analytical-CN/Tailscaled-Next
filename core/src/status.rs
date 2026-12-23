@@ -220,6 +220,112 @@ fn project_peers(st: &Value) -> Vec<Value> {
     out
 }
 
+/// Coarse problem attribution shown on the status page and in the detailed
+/// report: network, DNS, account, engine, config, ADB, starting, unknown or ok.
+/// Rules are deliberately simple and conservative: the evidence is only what
+/// collect() already gathered (Health text, backend state, diagnostics items).
+/// Transport causes (DNS, then network) are checked before account so an
+/// offline device that also needs re-login points at the network first; when
+/// nothing matches the answer is "unknown" instead of a guess.
+#[allow(clippy::too_many_arguments)]
+fn diagnose(
+    verdict: &str,
+    backend: Option<&str>,
+    health: &[String],
+    key_expired: bool,
+    auth_state: &str,
+    auth_error: &str,
+    helper_installed: bool,
+    diagnostics: &[Value],
+) -> Value {
+    let mk = |cause: &str, label: &str, summary: &str, advice: &str, evidence: Vec<String>| {
+        json!({"cause": cause, "label": label, "summary": summary, "advice": advice, "evidence": evidence})
+    };
+    let codes_of = |codes: &[&str]| -> Vec<String> {
+        diagnostics
+            .iter()
+            .filter(|d| codes.contains(&d.get("code").and_then(Value::as_str).unwrap_or("")))
+            .filter_map(|d| d.get("message").and_then(Value::as_str))
+            .take(1)
+            .map(String::from)
+            .collect()
+    };
+    let has_code = |codes: &[&str]| -> bool {
+        diagnostics.iter().any(|d| codes.contains(&d.get("code").and_then(Value::as_str).unwrap_or("")))
+    };
+    match verdict {
+        "disabled" => return mk("none", "已禁用", "模块已禁用", "在模块管理器中启用 Tailscaled Next 后恢复", vec![]),
+        "stopped" => return mk("none", "已停止", "服务已停止", "在状态页点「启动服务」", vec![]),
+        "ok" => return mk("ok", "正常", "网络、账号与引擎均正常", "", vec![]),
+        _ => {}
+    }
+    if has_code(&["config-invalid"]) {
+        return mk("config", "配置", "模块配置无效", "检查模块配置文件后重启服务", codes_of(&["config-invalid"]));
+    }
+    let engine_codes = [
+        "supervisor-down",
+        "daemon-stopped",
+        "api-unavailable",
+        "native-interface-missing",
+        "native-address-missing",
+        "userspace-bridge-down",
+        "userspace-interface-missing",
+        "engine-invalid",
+    ];
+    if has_code(&engine_codes) {
+        return mk("engine", "引擎", "Tailscale 引擎或本地服务异常", "点「重启服务」；仍失败时查看详细诊断与日志", codes_of(&engine_codes));
+    }
+    // DNS before network: resolver failures also contain generic network
+    // keywords such as "dial" or "timeout".
+    let dns_kw = ["lookup ", "no such host", "server misbehaving", "name resolution", "dns"];
+    if let Some(h) = health.iter().find(|h| {
+        let l = h.to_ascii_lowercase();
+        dns_kw.iter().any(|k| l.contains(k))
+    }) {
+        return mk("dns", "DNS", "域名解析失败，无法解析 Tailscale 控制面域名", "检查当前 Wi-Fi 的 DNS 或代理设置；恢复后会自动重连", vec![h.clone()]);
+    }
+    if let Some(h) = health.iter().find(|h| {
+        let l = h.to_ascii_lowercase();
+        health_is_network(h) || ["x509", "intercepted", "connection refused", "controlplane"].iter().any(|k| l.contains(k))
+    }) {
+        return mk("network", "网络", "到 Tailscale 控制面的网络连接异常", "检查当前网络、代理或分流是否拦截 controlplane.tailscale.com；恢复后会自动重连", vec![h.clone()]);
+    }
+    if backend == Some("NeedsMachineAuth") || verdict == "needs-machine-auth" {
+        return mk("account", "账号", "设备等待管理员在 Tailscale 后台批准", "在 Tailscale 管理控制台批准这台设备", vec![]);
+    }
+    if backend == Some("NeedsLogin") || verdict == "login-expired" || verdict == "needs-login" {
+        let (summary, advice) = if auth_state == "attempting" {
+            ("登录会话已过期，正在自动恢复登录", "稍候；长时间失败请打开登录助手完成一次登录")
+        } else if auth_state == "failed" {
+            ("自动恢复登录未成功", "打开登录助手完成一次登录；仍失败时查看详细诊断")
+        } else if key_expired {
+            ("设备密钥已过期，需要重新登录", "打开登录助手或浏览器完成一次登录")
+        } else if !helper_installed {
+            ("登录会话已过期，且未安装登录助手", "重新安装模块或手动打开登录页")
+        } else {
+            ("登录会话已过期", "打开登录助手完成一次登录")
+        };
+        let ev = if auth_error.is_empty() { vec![] } else { vec![auth_error.to_string()] };
+        return mk("account", "账号", summary, advice, ev);
+    }
+    // Device-key expiry without a NeedsLogin backend means the control plane
+    // has not caught up yet; still classify as account so the user can re-login.
+    if key_expired {
+        return mk("account", "账号", "设备密钥已过期，需要重新登录", "打开登录助手或浏览器完成一次登录", vec![]);
+    }
+    if verdict == "starting" || matches!(backend, None | Some("Starting") | Some("NoState") | Some("Stopped")) {
+        return mk("starting", "启动中", "正在等待 Tailscale 连接控制面", "稍候；若长时间停在此处，查看详细诊断里的网络与日志", vec![]);
+    }
+    let adb_codes = ["adbd-not-listening", "adb-silent-not-ready"];
+    if has_code(&adb_codes) {
+        return mk("adb", "ADB", "ADB 调试相关配置尚未生效", "稍候，或查看 ADB 页面与详细诊断", codes_of(&adb_codes));
+    }
+    if has_code(&["upstream-health"]) {
+        return mk("unknown", "未归类", "存在 Tailscale 健康提示，但无法自动归类", "点「详细诊断」查看提示原文", codes_of(&["upstream-health"]));
+    }
+    mk("unknown", "未归类", "当前状态异常但未能自动归类", "点「详细诊断」查看诊断项与日志", vec![])
+}
+
 fn adbd_connect_command(ipv4: Option<&str>, port: u16) -> Option<String> {
     ipv4.filter(|s| !s.is_empty()).map(|ip| format!("adb connect {ip}:{port}"))
 }
@@ -509,6 +615,16 @@ pub fn collect() -> Value {
         }
     }
 
+    let diagnosis = diagnose(
+        verdict.verdict,
+        backend.as_deref(),
+        &effective_health,
+        key_expired,
+        &auth_state,
+        &auth_error,
+        helper_installed,
+        &diagnostics,
+    );
     let web_ready = health::tcp_listening(cfg.web_port());
     let lifecycle = match verdict.lifecycle {
         "running" if !web_ready => "running",
@@ -600,6 +716,7 @@ pub fn collect() -> Value {
         },
         "engine": engine_info,
         "diagnostics": diagnostics,
+        "diagnosis": diagnosis,
         "queryMs": started.elapsed().as_millis() as u64,
     });
     result
@@ -659,6 +776,26 @@ pub fn diagnostics_report() -> String {
         status["title"].as_str().unwrap_or("")
     ));
     out.push_str(&format!("说明: {}\n", status["detail"].as_str().unwrap_or("")));
+    if let Some(d) = status.get("diagnosis") {
+        out.push_str(&format!(
+            "归因: {} [{}] — {}\n",
+            d["label"].as_str().unwrap_or(""),
+            d["cause"].as_str().unwrap_or(""),
+            d["summary"].as_str().unwrap_or("")
+        ));
+        if let Some(a) = d["advice"].as_str() {
+            if !a.is_empty() {
+                out.push_str(&format!("建议: {a}\n"));
+            }
+        }
+        if let Some(ev) = d["evidence"].as_array() {
+            for e in ev {
+                if let Some(t) = e.as_str() {
+                    out.push_str(&format!("依据: {t}\n"));
+                }
+            }
+        }
+    }
     out.push_str(&format!(
         "Tailscale 后端: {} | 主机: {} | IPv4: {} | peers: {}/{}\n",
         status["backendState"].as_str().unwrap_or("null"),
@@ -892,6 +1029,55 @@ mod tests {
         assert_eq!(peers[1]["name"], "zzz.tail.ts.net");
         assert!(!peers[1].to_string().contains("secret"));
         assert_eq!(project_peers(&json!({})).len(), 0);
+    }
+
+
+    #[test]
+    fn diagnose_classifies_network_dns_account_engine_starting_and_ok() {
+        let no_health: Vec<String> = vec![];
+        let no_diags: Vec<Value> = vec![];
+        let h = |s: &str| vec![s.to_string()];
+        // ok
+        assert_eq!(diagnose("ok", Some("Running"), &no_health, false, "idle", "", true, &no_diags)["cause"], "ok");
+        // network: intercepted controlplane connection
+        let v = diagnose(
+            "network-issue",
+            Some("Running"),
+            &h("Tailscale could not establish an encrypted connection with 'controlplane.tailscale.com': likely intercepted connection"),
+            false, "idle", "", true, &no_diags,
+        );
+        assert_eq!(v["cause"], "network");
+        // DNS beats generic network keywords (lookup error also matches timeout/dial)
+        let v = diagnose(
+            "network-issue",
+            Some("Running"),
+            &h("Control server dial failed: dial tcp: lookup controlplane.tailscale.com: no such host"),
+            false, "idle", "", true, &no_diags,
+        );
+        assert_eq!(v["cause"], "dns");
+        // account: NeedsLogin
+        let v = diagnose("needs-login", Some("NeedsLogin"), &no_health, false, "idle", "", true, &no_diags);
+        assert_eq!(v["cause"], "account");
+        assert_eq!(v["label"], "账号");
+        // account: key expired even without NeedsLogin
+        let v = diagnose("degraded", Some("Running"), &no_health, true, "idle", "", true, &no_diags);
+        assert_eq!(v["cause"], "account");
+        // engine: api unavailable diagnostics item wins over starting backend None
+        let diags = vec![json!({"code": "api-unavailable", "severity": "error", "message": "socket timeout"})];
+        let v = diagnose("daemon-down", None, &no_health, false, "idle", "", true, &diags);
+        assert_eq!(v["cause"], "engine");
+        assert_eq!(v["evidence"][0], "socket timeout");
+        // starting: NoState without health evidence
+        let v = diagnose("starting", Some("NoState"), &no_health, false, "idle", "", true, &no_diags);
+        assert_eq!(v["cause"], "starting");
+        // stopped/disabled are not faults
+        assert_eq!(diagnose("stopped", None, &no_health, false, "idle", "", true, &no_diags)["cause"], "none");
+        // adb-only warning with a healthy backend
+        let diags = vec![json!({"code": "adbd-not-listening", "severity": "warning", "message": "port 5354 not listening"})];
+        let v = diagnose("ok", Some("Running"), &no_health, false, "idle", "", true, &diags);
+        assert_eq!(v["cause"], "ok");
+        let v = diagnose("degraded", Some("Running"), &no_health, false, "idle", "", true, &diags);
+        assert_eq!(v["cause"], "adb");
     }
 
 }
