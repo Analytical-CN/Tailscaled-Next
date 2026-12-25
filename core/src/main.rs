@@ -7,6 +7,7 @@ mod daemon;
 mod engine;
 mod health;
 mod localapi;
+mod pair;
 mod paths;
 mod probe;
 mod status;
@@ -71,8 +72,9 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         other => {
-            let extra = args.get(1).map(String::as_str);
-            ExitCode::from(daemon::cli_command(other, extra) as u8)
+            // Join all remaining args so two-word extras (e.g. `adb-grant allow <fp>`) work.
+            let extra = if args.len() > 1 { Some(args[1..].join(" ")) } else { None };
+            ExitCode::from(daemon::cli_command(other, extra.as_deref()) as u8)
         }
     }
 }

@@ -546,3 +546,34 @@ button.about-item:active { background: var(--accent-soft); transform: scale(0.99
 }
 .peer-main .small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .peer .btn { flex: 0 0 auto; }
+
+.grants-list { display: flex; flex-direction: column; gap: 6px; margin: 6px 0; }
+.grant-row { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--card-2); }
+.grant-info { flex: 1; min-width: 0; }
+.grant-host { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.grant-info .mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.grant-row .btn { flex: 0 0 auto; }
+
+#pair-role { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+#pair-role button[aria-selected="true"] {
+  background: var(--accent-soft);
+  color: var(--seg-active-fg);
+  font-weight: 650;
+  box-shadow: inset 0 0 0 1.5px var(--seg-active-line), inset 0 1px 0 rgba(255, 255, 255, 0.30), var(--seg-shadow);
+}
+.pair-steps { margin: 4px 0 10px; padding-left: 20px; font-size: 13px; line-height: 1.6; color: var(--muted); display: grid; gap: 4px; }
+.pair-steps b { color: var(--text, inherit); }
+.pair-faq-list { margin: 6px 0 2px; padding-left: 18px; line-height: 1.6; display: grid; gap: 4px; }
+
+.pair-warn {
+  margin: 6px 0 2px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--warn);
+  background: var(--warn-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: flex-start;
+}
+.pair-warn p { margin: 0; }

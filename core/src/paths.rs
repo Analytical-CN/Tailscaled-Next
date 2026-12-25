@@ -62,6 +62,16 @@ pub fn adb_proxy_stats_file() -> PathBuf {
     run_dir().join("adb-proxy.json")
 }
 
+/// ADB public-key authorization records (once/long grants, redacted fingerprints).
+pub fn adb_grants_file() -> PathBuf {
+    run_dir().join("adb-grants.json")
+}
+
+/// Cross-process flock shared by daemon and the `_adb-proxy` child.
+pub fn adb_grants_lock() -> PathBuf {
+    run_dir().join("adb-grants.lock")
+}
+
 /// TTL cache shared by short-lived `nextd status` probes (WebUI polling).
 pub fn probe_cache_file() -> PathBuf {
     run_dir().join("probe-cache.json")

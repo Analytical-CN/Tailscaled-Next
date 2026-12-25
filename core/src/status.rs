@@ -503,6 +503,9 @@ pub fn collect() -> Value {
     let last_auto_host = proxy_stats.get("lastHost").and_then(Value::as_str).unwrap_or("").to_string();
     let last_auto_at = proxy_stats.get("lastAutoAt").and_then(Value::as_u64).unwrap_or(0);
     let silent_mode = cfg.adb_silent.clone();
+    let grants_info = crate::adbproxy::list_grants();
+    let grant_mode = grants_info.get("mode").cloned().unwrap_or(json!("long"));
+    let grants_list = grants_info.get("grants").cloned().unwrap_or(json!([]));
     let silent_active = match silent_mode.as_str() {
         "privileged" => {
             usb_on
@@ -706,6 +709,8 @@ pub fn collect() -> Value {
             "lastAutoHost": last_auto_host,
             "lastAutoAt": last_auto_at,
             "policyError": policy_error,
+            "grantMode": grant_mode,
+            "grants": grants_list,
         },
         "runtime": {
             "nextdPid": nextd_pid,
@@ -715,6 +720,9 @@ pub fn collect() -> Value {
             "tunBridgePid": tun_bridge_pid,
         },
         "engine": engine_info,
+        "pair": {
+            "tokenReady": crate::pair::token_ready(),
+        },
         "diagnostics": diagnostics,
         "diagnosis": diagnosis,
         "queryMs": started.elapsed().as_millis() as u64,

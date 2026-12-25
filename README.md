@@ -35,7 +35,8 @@
 - **尾网节点列表**：状态页列出 Tailnet 内其他设备（在线状态、尾网 IPv4、直连/中继节点、系统），可一键复制 IP；只读投影 `status.peers`，不写日志、不进缓存。
 - **稳定与自愈**：SIGCHLD 事件驱动 + 健康巡查（稳态 10 s，重启/登录恢复等过渡态 1 s）；托管子进程统一固定工作目录为模块数据目录并注入可写的 `TS_LOGS_DIR`/`HOME`/`TMPDIR`（避免部分 ROM 以无效 cwd/TMPDIR 启动守护导致 Tailscale 日志初始化 panic）；登录助手被杀后守护按「存活进程广播 → root 直接拉起前台服务（带 auth_url）→ 广播后校验进程 → LoginActivity 兜底」自动重启，并每 5 分钟检查保活（被 ROM 拦截时退避 15 分钟），登录助手 APK 增加开机/更新后自启接收器；自动恢复登录 3 次失败后 5 分钟自动重试；tailscaled 后端卡在 Starting/NoState 或本地 API 不可用超过 60 s 自动重启（退避 60–600 s）；tailscaled 启动带 `TS_DISABLE_FEATURE=captiveportal`，跳过每次完整 netcheck 里阻塞 `Starting → Running` 的 HTTP 门户探测（不使用 Tailscale 的门户告警）；tailscaled 崩溃 1–60 s 退避重启；web 面板自动拉起；Android 无 `/etc/resolv.conf` 时自动关闭 `accept-dns`，不再误报网络异常。服务停止并发执行（全部子进程先 SIGTERM 再统一等待），重启命令约 0.3 s 内返回。
 - **旧状态复用**：首次启动自动复制旧 `kernelsu-tailscaled` 的 `tailscaled.state`，沿用原节点身份与 IP；旧数据不删，可回滚。
-- **维持 ADB 调试（可选，默认关闭）**：在 ADB 页开启后，守护让 adbd 固定在设定端口（默认 `5354`）TCP 监听；重启或系统停掉 adbd 后自动恢复（2–60 s 退避重试）；不写入密钥、不自动配对，首次连接仍由系统弹窗授权；关闭时清除端口并重启 adbd。
+- **维持 ADB 调试（可选，默认关闭）**：在 ADB 页开启后，守护让 adbd 固定在设定端口（默认 `5354`）TCP 监听；重启或系统停掉 adbd 后自动恢复（2–60 s 退避重试）；默认仍由系统弹窗授权，开启「仅特权（Tailscale）」静默调试后仅经本模块 Tailscale 地址进入的连接自动授权（可设长期/一次/关闭，见下）；关闭时清除端口并重启 adbd。
+- **跨账号调试（ADB 页）**：分享方在 Tailscale 管理页（Machines → Share）手动分享本机，或在面板保存用户 API token（`tskey-api-`，Owner 级，最多 90 天，0600 存 `config/pair-token`，不写日志/状态）后一键「生成邀请链接」并复制、按邮箱发送、查看/撤销邀请；不保存 token 时用「打开分享页」在登录助手里手动复制。接受方把邀请链接或邀请码粘到面板「跨账号调试」卡，点「打开确认页」用登录助手一步打开邀请页，登录后点一次 Accept。OAuth client 不能创建设备分享邀请（Tailscale 拒绝：API token must be user-owned）。授权模式：`长期`（默认，自动追加公钥长期有效）/ `一次`（连接断开即从 `adb_keys` 精确删除该公钥并标已失效，需重新放行）/ `关闭`（恢复系统弹窗）；已授权主机列表可逐条撤销（只影响新连接，已建立连接需关闭「维持 ADB 调试」或重启 adbd 才断开）。
 - **默认 USB 配置（ADB 页）**：直接读写系统 `UsbDeviceManager` 的默认 USB 偏好（与开发者选项「默认 USB 配置」同一项，`svc usb setScreenUnlockedFunctions` / `UsbManager.setScreenUnlockedFunctions`），可选仅充电 / 文件传输 MTP / 照片传输 PTP / MIDI / USB 网络共享 RNDIS（所选值同时保存到 `next-settings.json` 的 `usbDefault`）；由系统持久化并在插线解锁时应用；守护用 `NETLINK_KOBJECT_UEVENT` 监听 `power_supply` 的 battery/usb 事件，电池进入 `Charging` 时自动再应用一次已保存配置；守护启动与充电边沿重应用前，若系统 USB 调试开关（`adb_enabled`）被 ROM 明确清零则先恢复，再应用默认配置（仅当已保存 `usbDefault` 时；读不到开关状态不动作）。本模块不常驻轮询、不接管 configfs。
 - **USB 调试与静默授权（ADB 页）**：系统 USB 调试总开关（`adb_enabled`）；三段式静默 USB 调试 `off / privileged / all`——`privileged` 仅让经本模块 Tailscale 地址的连接免弹窗（USB 与局域网仍弹系统确认），`all` 关闭 adbd 密钥认证（高风险，仅建议临时使用）；默认 `off` 沿用系统 RSA 授权弹窗。
 - **隐藏登录助手**：默认无桌面图标、无最近任务；WebUI「打开登录助手」通过 root 显式启动；若 ROM 拦截后台拉起，会临时显示桌面图标兜底，打开后自动收起。
@@ -68,7 +69,7 @@
 
 - **状态**：结论卡 + 原因 + 主操作（打开面板 / 重启 / 登录 / 启动；有「重启服务」时旁边提供「禁用服务」——停止 Tailscale 服务并取消开机自启，之后可点「启动服务」恢复）、自动恢复登录卡（状态胶囊 + 总开关 + 重试 / 打开助手 / 浏览器登录）、连接信息（设备名、tailnet、在线节点、密钥到期、局域网模式、引擎版本）。
 - **引擎**：当前/内置/最新/待应用版本，检查更新、下载并校验、应用并重启、恢复内置引擎。
-- **ADB**：USB 调试总开关（`adb_enabled`）、三段式静默 USB 调试（点选即应用，无独立应用按钮；关闭 / 仅特权（Tailscale）/ 一律允许，危险模式仍有确认）、默认 USB 配置（仅充电 / 照片传输 / 网络共享 / MIDI / 文件传输，点选即写入系统默认偏好）、维持 ADB 调试（开关 / 端口 / 连接命令复制）。
+- **ADB**：USB 调试总开关（`adb_enabled`）、三段式静默 USB 调试（点选即应用，无独立应用按钮；关闭 / 仅特权（Tailscale）/ 一律允许，危险模式仍有确认）、默认 USB 配置（仅充电 / 照片传输 / 网络共享 / MIDI / 文件传输，点选即写入系统默认偏好）、维持 ADB 调试（开关 / 端口 / 连接命令复制）、跨账号调试（接受邀请链接/邀请码、授权模式长期/一次/关闭、已授权主机列表与撤销）。
 - **设置**：局域网访问模式、详细诊断与日志（慢路径检查收在这里）、关于卡（版本、作者、支持开发亮色入口、GitHub、AGPL-3.0、致谢）。「支持开发」入口点开后是独立微信收款码弹层。页面服务控制已移除（重启/禁用服务在状态页主操作旁，禁用模块在 KernelSU 管理器中操作）。
 
 ## 命令与数据
@@ -85,6 +86,16 @@ $M adbd-on|adbd-off
 $M adbd-port <端口>  # 1024–65535；已开启时立即应用
 $M adb-usb-on|adb-usb-off        # 系统 USB 调试总开关（adb_enabled）
 $M adb-silent off|privileged|all # 静默调试三段：关闭 / 仅特权（Tailscale）/ 一律允许
+$M adb-grant long|once|off       # Tailscale 来源 ADB 授权模式（默认 long）
+$M adb-grant allow <fp>          # 重新放行已失效/已撤销的授权指纹
+$M adb-revoke <fp>               # 撤销单条授权（删 adb_keys 行，只影响新连接）
+$M adb-grants                    # 授权记录 JSON（脱敏，不含完整公钥）
+$M pair-accept <url|code>        # 用登录助手打开设备分享邀请确认页
+$M pair-share-open               # 用登录助手打开 Tailscale 管理页（手动分享）
+$M pair-token-set <token|clear>  # 保存/清除用户 API token（tskey-api-，0600）
+$M pair-share [email]            # 生成设备分享邀请（返回 inviteUrl，仅输出一次）
+$M pair-invites                  # 列出本机邀请（不含 inviteUrl）
+$M pair-revoke <inviteId>        # 撤销邀请
 $M usb-pref        # 系统默认 USB 配置状态（JSON：default / current / connected）
 $M usb-default <none|mtp|ptp|midi|rndis> # 写入系统默认 USB 配置
 $M engine-status|engine-check|engine-prepare|engine-apply|engine-reset
@@ -92,7 +103,7 @@ $M logs            # 脱敏日志（含 tun-bridge.log）
 $M diagnostics     # 详细诊断（慢路径）
 ```
 
-数据目录 `/data/adb/tailscaled-next`：`tailscaled.state`、`config/module.conf`、`config/next-settings.json`、`config/lan-mode`、`logs/`（`nextd.log` / `tailscaled.log` / `tun-bridge.log` / `web.log`）、`run/`、`engines/`、`engine-current` 等。配置文件格式与旧模块兼容；`status` 里 `diagnosis` 给出问题归因（`cause / label / summary / advice / evidence`），`peers` 给出尾网节点列表（`name / host / online / ipv4 / direct / relay / os / lastSeen`），`userspaceTun` 字段给出桥的运行状态、TUN 名、路由与 PID，`adbd` 字段给出 `enabled / port / listening / state / pid / connectCommand / lastError` 以及 USB 调试/静默策略字段 `usbDebugging / silent / silentActive / proxyRunning / backendPort / secureOverride / autoAuthorized / lastAutoHost / lastAutoAt / policyError`。
+数据目录 `/data/adb/tailscaled-next`：`tailscaled.state`、`config/module.conf`、`config/next-settings.json`、`config/lan-mode`、`config/pair-token`（可选用户 API token，0600）、`logs/`（`nextd.log` / `tailscaled.log` / `tun-bridge.log` / `web.log`）、`run/`、`engines/`、`engine-current` 等。配置文件格式与旧模块兼容；`status` 里 `diagnosis` 给出问题归因（`cause / label / summary / advice / evidence`），`peers` 给出尾网节点列表（`name / host / online / ipv4 / direct / relay / os / lastSeen`），`pair` 给出 `tokenReady`（是否已保存用户 API token，不回显 token），`userspaceTun` 字段给出桥的运行状态、TUN 名、路由与 PID，`adbd` 字段给出 `enabled / port / listening / state / pid / connectCommand / lastError` 以及 USB 调试/静默策略字段 `usbDebugging / silent / silentActive / proxyRunning / backendPort / secureOverride / autoAuthorized / lastAutoHost / lastAutoAt / policyError / grantMode / grants`（`grants` 为脱敏指纹列表 `fp/host/mode/state/addedAt/expiresAt`）。
 
 ## 维持 ADB 调试（可选，默认关闭）
 

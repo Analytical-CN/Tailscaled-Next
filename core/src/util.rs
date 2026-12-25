@@ -3,6 +3,10 @@ use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
+
+/// Serializes tests that redirect `NEXT_DATA_DIR` / `NEXT_ADB_KEYS` env vars.
+#[cfg(test)]
+pub static TEST_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Write a line to stdout without panicking when the reader closed the pipe
@@ -240,6 +244,44 @@ pub fn capture_timeout(secs: u64, program: &str, args: &[&str]) -> Result<(i32, 
         .output()
         .or_else(|_| Command::new(program).args(args).output())
         .map_err(|e| format!("spawn {program}: {e}"))?;
+    Ok((
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).to_string(),
+        String::from_utf8_lossy(&out.stderr).to_string(),
+    ))
+}
+
+/// Like `capture_timeout`, but feeds `stdin_data` to the child so secrets can
+/// be passed through `curl --config -` instead of argv (invisible to `ps`).
+pub fn capture_timeout_stdin(
+    secs: u64,
+    program: &str,
+    args: &[&str],
+    stdin_data: &[u8],
+) -> Result<(i32, String, String), String> {
+    use std::process::Stdio;
+    let secs_s = secs.to_string();
+    let mut full: Vec<&str> = vec!["-s", "KILL", &secs_s, program];
+    full.extend_from_slice(args);
+    let mut child = Command::new("timeout")
+        .args(&full)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .or_else(|_| {
+            Command::new(program)
+                .args(args)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+        })
+        .map_err(|e| format!("spawn {program}: {e}"))?;
+    if let Some(mut sin) = child.stdin.take() {
+        let _ = sin.write_all(stdin_data);
+    }
+    let out = child.wait_with_output().map_err(|e| format!("wait {program}: {e}"))?;
     Ok((
         out.status.code().unwrap_or(-1),
         String::from_utf8_lossy(&out.stdout).to_string(),

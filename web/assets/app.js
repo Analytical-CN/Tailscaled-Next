@@ -1,5 +1,11 @@
 import {
   COMMANDS,
+  adbGrantAllowCommand,
+  adbGrantCommand,
+  adbGrantDescription,
+  adbGrantLabel,
+  adbGrantStateLabel,
+  adbRevokeCommand,
   adbdConnectCommand,
   adbdPortCommand,
   adbdSummary,
@@ -14,6 +20,11 @@ import {
   iconForVerdict,
   lanDescription,
   lanLabel,
+  pairAcceptCommand,
+  pairInviteStateLabel,
+  pairRevokeCommand,
+  pairShareCommand,
+  pairTokenCommand,
   parseStatus,
   primaryAction,
   secondaryActions,
@@ -40,6 +51,12 @@ let notice = null;
 let refreshTimer = null;
 let lanDraft = "auto";
 let silentDraft = "off";
+let grantDraft = "long";
+let adbTarget = "";
+let pairTargetId = "";
+let pairInviteUrl = "";
+let pairInvites = [];
+let pairRole = "share";
 let usbPref = null;
 let usbPrefPending = null;
 let outputMode = null;
@@ -436,6 +453,136 @@ function renderAdbPage() {
     prefHint.textContent = `点选即写入系统「默认 USB 配置」（与开发者选项同一项，由 UsbDeviceManager 持久化）。${base}${rndisNote}${autoNote}`;
   }
 
+  renderPairSection(adbd);
+}
+
+function applyPairRole() {
+  const role = pairRole === "accept" ? "accept" : "share";
+  $("pair-pane-share").hidden = role !== "share";
+  $("pair-pane-accept").hidden = role !== "accept";
+  document.querySelectorAll("#pair-role button[data-pair-role]").forEach((btn) => {
+    const selected = btn.dataset.pairRole === role;
+    btn.setAttribute("aria-selected", String(selected));
+    btn.classList.toggle("active", selected);
+  });
+}
+
+function renderPairSection(adbd) {
+  applyPairRole();
+  const silentAll = adbd.silent === "all";
+  const grantMode = ["long", "once", "off"].includes(adbd.grantMode) ? adbd.grantMode : "long";
+  if (!["long", "once", "off"].includes(grantDraft)) grantDraft = grantMode;
+  document.querySelectorAll("#adb-grant-options button[data-grant]").forEach((btn) => {
+    const selected = btn.dataset.grant === grantDraft;
+    btn.setAttribute("aria-checked", String(selected));
+    btn.disabled = busy || !status || silentAll;
+  });
+  $("adb-grant-desc").textContent = adbGrantDescription(grantDraft);
+  $("adb-grant-warn").hidden = !silentAll;
+  $("adb-grant-switch").disabled = busy || !status;
+
+  const pairBadge = $("pair-badge");
+  if (silentAll) {
+    pairBadge.textContent = `授权：${adbGrantLabel(grantMode)} · 未生效`;
+    pairBadge.className = "pill warn";
+  } else {
+    pairBadge.textContent = `授权：${adbGrantLabel(grantMode)}`;
+    pairBadge.className = `pill ${grantMode === "off" ? "idle" : "ok"}`;
+  }
+
+  $("pair-self-name").textContent = status?.dnsName || status?.hostname || "—";
+
+  // Share side: token present -> one-click invite link; otherwise open the admin page.
+  const tokenReady = status?.pair?.tokenReady === true;
+  $("pair-share-no-token").hidden = tokenReady;
+  $("pair-share-token").hidden = !tokenReady;
+  $("pair-share-open").disabled = busy || !status;
+  $("pair-share-email").disabled = busy || !status;
+  $("pair-share-btn").disabled = busy || !status;
+  $("pair-invites-btn").disabled = busy || !status;
+  $("pair-share-result").hidden = !pairInviteUrl;
+  if (pairInviteUrl) $("pair-invite-url").value = pairInviteUrl;
+  $("pair-share-hint").textContent = tokenReady
+    ? "已保存 API token：点「生成邀请链接」直接出链接并可复制；留空邮箱只生成链接，填邮箱由 Tailscale 发邮件。"
+    : "未保存 API token：用「打开分享页」手动复制邀请链接，或在下方保存 tskey-api- token 后一键生成。";
+
+  const inviteList = $("pair-invite-list");
+  clearChildren(inviteList);
+  if (tokenReady && pairInvites.length) {
+    for (const inv of pairInvites) {
+      const id = inv && inv.id != null ? String(inv.id) : "";
+      if (!id) continue;
+      const row = document.createElement("div");
+      row.className = "grant-row";
+      const info = document.createElement("div");
+      info.className = "grant-info";
+      const title = document.createElement("div");
+      title.className = "grant-host";
+      title.textContent = inv.email || "（未指定邮箱）";
+      const meta = document.createElement("div");
+      meta.className = "muted small mono";
+      meta.textContent = `${id} · ${pairInviteStateLabel(inv)}`;
+      info.appendChild(title);
+      info.appendChild(meta);
+      row.appendChild(info);
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn small";
+      btn.textContent = "撤销";
+      btn.disabled = busy;
+      btn.dataset.act = "pair-revoke";
+      btn.dataset.id = id;
+      row.appendChild(btn);
+      inviteList.appendChild(row);
+    }
+  }
+
+  const input = $("pair-invite-input");
+  input.disabled = busy || !status;
+  $("pair-accept-btn").disabled = busy || !status || !String(input.value || "").trim();
+  $("pair-accept-hint").textContent = adbd.silent === "privileged" && adbd.proxyRunning === true
+    ? "仅特权已生效：对方接受邀请并连入后，首次 adb connect 会按当前授权模式自动授权；点「打开确认页」会用登录助手打开邀请页，登录后点一次 Accept 即可。"
+    : "提示：需先在「静默 USB 调试」选「仅特权（Tailscale）」并开启「维持 ADB 调试」，否则对方连进来仍会弹系统确认。";
+
+  const list = $("adb-grants-list");
+  clearChildren(list);
+  const grants = Array.isArray(adbd.grants)
+    ? adbd.grants.filter((g) => g && typeof g.fp === "string" && ["pending", "active", "used", "revoked"].includes(g.state))
+    : [];
+  if (!grants.length) {
+    $("adb-grants-hint").textContent = "暂无自动授权记录；对方首次 adb connect 后会出现在这里。";
+    return;
+  }
+  $("adb-grants-hint").textContent = "撤销只删除 adb_keys 中的该公钥行（新连接立即失败）；已建立的连接需关闭「维持 ADB 调试」或重启 adbd 才会断开。";
+  for (const g of grants.slice().reverse()) {
+    const row = document.createElement("div");
+    row.className = "grant-row";
+    const info = document.createElement("div");
+    info.className = "grant-info";
+    const host = document.createElement("div");
+    host.className = "grant-host";
+    host.textContent = g.host || "unknown";
+    const meta = document.createElement("div");
+    meta.className = "muted small mono";
+    meta.textContent = `${g.fp} · ${g.mode === "once" ? "一次" : "长期"} · ${adbGrantStateLabel(g.state)}`;
+    info.appendChild(host);
+    info.appendChild(meta);
+    row.appendChild(info);
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "btn small";
+    btn.disabled = busy;
+    if (g.state === "active" || g.state === "pending") {
+      btn.textContent = "撤销";
+      btn.dataset.act = "adb-revoke";
+    } else {
+      btn.textContent = "重新放行";
+      btn.dataset.act = "adb-grant-allow";
+    }
+    btn.dataset.fp = g.fp;
+    row.appendChild(btn);
+    list.appendChild(row);
+  }
 }
 
 function renderAll() {
@@ -579,6 +726,10 @@ async function handleAction(action) {
   if (action === "stop") {
     if (!window.confirm("禁用服务会停止 Tailscale 服务并取消开机自启（相关组件随之停止）；之后可在主页点击「启动服务」恢复。确定？")) return;
   }
+  if (action === "switch-privileged") {
+    silentDraft = "privileged";
+    action = "apply-adb-silent";
+  }
   if (action === "apply-adb-silent") {
     const current = status?.adbd?.silent === "privileged" || status?.adbd?.silent === "all" ? status.adbd.silent : "off";
     const next = ["off", "privileged", "all"].includes(silentDraft) ? silentDraft : "off";
@@ -604,6 +755,23 @@ async function handleAction(action) {
     }
   }
 
+  if (action === "apply-adb-grant") {
+    const current = ["long", "once", "off"].includes(status?.adbd?.grantMode) ? status.adbd.grantMode : "long";
+    const next = ["long", "once", "off"].includes(grantDraft) ? grantDraft : "long";
+    const cancel = () => { grantDraft = current; renderAll(); };
+    if (next === current) { cancel(); return; }
+    if (next === "off") {
+      if (!window.confirm("关闭自动授权：经本模块 Tailscale 地址进入的新 ADB 连接恢复系统 RSA 弹窗确认。继续？")) { cancel(); return; }
+    } else if (next === "once") {
+      if (!window.confirm("一次授权：新电脑首次连接自动授权，连接断开后其公钥会从 adb_keys 自动删除并标记已失效；再次连接需要重新放行。继续？")) { cancel(); return; }
+    } else {
+      if (!window.confirm("长期授权：经本模块 Tailscale 地址进入的新电脑公钥会长期保留在 adb_keys，可在列表单独撤销。继续？")) { cancel(); return; }
+    }
+  }
+  if (action === "adb-revoke" && !window.confirm("撤销会从 adb_keys 删除该公钥行：新连接立即失败；已建立的连接不断，需关闭「维持 ADB 调试」或重启 adbd 才会断开。确定？")) return;
+  if (action === "pair-revoke" && !window.confirm("撤销该邀请后，对方用此链接将无法再接受分享。确定？")) return;
+  if (action === "pair-token-clear" && !window.confirm("清除保存的 API token 后「生成邀请链接」将不可用，只能改用「打开分享页」。确定？")) return;
+
   busy = true;
   busyLabel = "";
   const labels = {
@@ -624,6 +792,17 @@ async function handleAction(action) {
     "toggle-usb-debug": "正在切换 USB 调试…",
     "apply-adb-silent": "正在应用静默调试…",
     "apply-usb-pref": "正在写入默认 USB 配置…",
+    "apply-adb-grant": "正在切换授权模式…",
+    "adb-revoke": "正在撤销授权…",
+    "adb-grant-allow": "正在重新放行…",
+    "pair-accept": "正在打开邀请确认页…",
+    "pair-share": "正在生成邀请链接…",
+    "pair-share-open": "正在打开分享页…",
+    "pair-invites": "正在读取邀请列表…",
+    "pair-revoke": "正在撤销邀请…",
+    "pair-token-save": "正在保存 token…",
+    "pair-token-clear": "正在清除 token…",
+    "copy-invite": "正在复制…",
   };
   busyLabel = labels[action] || "处理中…";
   setNotice(busyLabel);
@@ -683,6 +862,84 @@ async function handleAction(action) {
         setNotice(out.trim());
         await loadStatus(false, true);
         await loadUsbPref(true);
+        return;
+      }
+      case "apply-adb-grant": {
+        const out = await run(adbGrantCommand(grantDraft), 16000);
+        setNotice(out.trim());
+        await loadStatus(false, true);
+        return;
+      }
+      case "adb-revoke":
+      case "adb-grant-allow": {
+        if (!adbTarget) throw new Error("缺少授权指纹");
+        const command = action === "adb-revoke" ? adbRevokeCommand(adbTarget) : adbGrantAllowCommand(adbTarget);
+        const out = await run(command, 16000);
+        setNotice(out.trim());
+        await loadStatus(false, true);
+        return;
+      }
+      case "pair-accept": {
+        const command = pairAcceptCommand($("pair-invite-input").value);
+        const out = await run(command, 20000);
+        setNotice(out.trim());
+        $("pair-invite-input").value = "";
+        return;
+      }
+      case "pair-share-open": {
+        const out = await run(COMMANDS["pair-share-open"], 12000);
+        setNotice(out.trim() || "已打开分享页，请复制邀请链接后关闭窗口");
+        return;
+      }
+      case "pair-share": {
+        const command = pairShareCommand($("pair-share-email").value);
+        const raw = await run(command, 40000);
+        const parsed = parseStructured(raw);
+        if (!parsed || typeof parsed.inviteUrl !== "string" || !parsed.inviteUrl) {
+          throw new Error((parsed && parsed.message) || raw.trim() || "未返回邀请链接");
+        }
+        pairInviteUrl = parsed.inviteUrl;
+        setNotice(parsed.message || "已生成邀请链接，请复制发给对方");
+        return;
+      }
+      case "pair-invites": {
+        const raw = await run(COMMANDS["pair-invites"], 40000);
+        const parsed = parseStructured(raw);
+        if (!parsed || !Array.isArray(parsed.invites)) {
+          throw new Error((parsed && parsed.message) || raw.trim() || "邀请列表解析失败");
+        }
+        pairInvites = parsed.invites;
+        setNotice(`已加载 ${pairInvites.length} 条邀请`);
+        return;
+      }
+      case "pair-revoke": {
+        if (!pairTargetId) throw new Error("缺少邀请 ID");
+        const out = await run(pairRevokeCommand(pairTargetId), 20000);
+        pairInvites = pairInvites.filter((inv) => !(inv && String(inv.id) === pairTargetId));
+        setNotice(out.trim());
+        return;
+      }
+      case "pair-token-save": {
+        const command = pairTokenCommand($("pair-token-input").value);
+        const out = await run(command, 16000);
+        $("pair-token-input").value = "";
+        setNotice(out.trim());
+        await loadStatus(false, true);
+        return;
+      }
+      case "pair-token-clear": {
+        const out = await run(pairTokenCommand("clear"), 16000);
+        pairInviteUrl = "";
+        pairInvites = [];
+        setNotice(out.trim());
+        await loadStatus(false, true);
+        return;
+      }
+      case "copy-invite": {
+        if (!pairInviteUrl) throw new Error("还没有邀请链接，请先生成");
+        if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(pairInviteUrl);
+        else throw new Error("剪贴板不可用");
+        setNotice("已复制邀请链接");
         return;
       }
       case "toggle-adbd": {
@@ -755,7 +1012,10 @@ async function handleAction(action) {
     busy = false;
     busyLabel = "";
     usbPrefPending = null;
+    adbTarget = "";
+    pairTargetId = "";
     silentDraft = status?.adbd?.silent === "privileged" || status?.adbd?.silent === "all" ? status.adbd.silent : "off";
+    grantDraft = ["long", "once", "off"].includes(status?.adbd?.grantMode) ? status.adbd.grantMode : "long";
     renderAll();
     schedulePoll();
   }
@@ -816,6 +1076,12 @@ function bindEvents() {
     const target = event.target.closest("button[data-act]");
     if (target && target.dataset.act) {
       const act = target.dataset.act;
+      if (act === "adb-revoke" || act === "adb-grant-allow") {
+        adbTarget = target.dataset.fp || "";
+      }
+      if (act === "pair-revoke") {
+        pairTargetId = target.dataset.id || "";
+      }
       if (act === "copy-ip") {
         if (busy) return;
         busy = true;
@@ -857,6 +1123,16 @@ function bindEvents() {
       void handleAction("apply-adb-silent");
       return;
     }
+    const grantBtn = event.target.closest("#adb-grant-options button[data-grant]");
+    if (grantBtn && !busy) {
+      const cur = ["long", "once", "off"].includes(status?.adbd?.grantMode) ? status.adbd.grantMode : "long";
+      const next = grantBtn.dataset.grant;
+      if (!["long", "once", "off"].includes(next) || next === cur) return;
+      grantDraft = next;
+      renderAll();
+      void handleAction("apply-adb-grant");
+      return;
+    }
     const prefBtn = event.target.closest("#usb-pref-options button[data-usb-pref]");
     if (prefBtn && !busy) {
       const next = prefBtn.dataset.usbPref;
@@ -874,6 +1150,14 @@ function bindEvents() {
   $("adb-usb").addEventListener("click", () => void handleAction("toggle-usb-debug"));
   $("adbd-keep").addEventListener("click", () => void handleAction("toggle-adbd"));
   $("adbd-port-apply").addEventListener("click", () => void handleAction("adbd-port"));
+  $("pair-invite-input").addEventListener("input", () => renderPairSection(status?.adbd || {}));
+  document.querySelectorAll("#pair-role button[data-pair-role]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      pairRole = btn.dataset.pairRole === "accept" ? "accept" : "share";
+      try { localStorage.setItem("tsnext.pairRole", pairRole); } catch (_) {}
+      applyPairRole();
+    });
+  });
   $("load-diag").addEventListener("click", () => void loadOutput("diagnostics"));
   $("load-logs").addEventListener("click", () => void loadOutput("logs"));
   $("about-card")?.addEventListener("click", (event) => {
@@ -953,6 +1237,9 @@ function stopPolling() {
 
 function boot() {
   bindEvents();
+  try {
+    if (localStorage.getItem("tsnext.pairRole") === "accept") pairRole = "accept";
+  } catch (_) {}
   const snapshot = loadSnapshot();
   if (snapshot) {
     status = snapshot;

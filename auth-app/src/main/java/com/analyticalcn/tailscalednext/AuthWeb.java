@@ -97,6 +97,8 @@ final class AuthWeb {
         final AtomicBoolean done = new AtomicBoolean(false);
         volatile String lastReason = "";
         volatile String provider = "";
+        /** False for invite/Accept flows where auto.js must not run. */
+        volatile boolean injectScript = true;
 
         BaseClient(Runnable onDone, Runnable onProgress) {
             this.onDone = onDone;
@@ -127,7 +129,9 @@ final class AuthWeb {
         public void onPageFinished(WebView view, String url) {
             Log.i(TAG, "page finished: " + safeUrl(url));
             if (onProgress != null) onProgress.run();
-            AuthWeb.inject(view, provider);
+            if (injectScript) {
+                AuthWeb.inject(view, provider);
+            }
         }
 
         @Override

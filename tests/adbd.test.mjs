@@ -81,3 +81,54 @@ test("adbd maintenance is off by default and documented", () => {
   const verification = read("docs/verification-beta1001.md");
   assert.match(verification, /维持 adbd/);
 });
+
+test("ADB authorization lifecycle is wired through proxy, daemon and status", () => {
+  const proxy = read("core/src/adbproxy.rs");
+  for (const token of [
+    "GRANT_MODES",
+    "PENDING_TTL_SECS",
+    "fn fp_for_token",
+    "fn remove_key_line",
+    "fn conn_enter",
+    "fn conn_leave",
+    "pub fn set_grant_mode",
+    "pub fn revoke_fp",
+    "pub fn allow_fp",
+    "pub fn cleanup_grants",
+    "libc::flock",
+    "AuthOutcome::Rejected",
+  ]) {
+    assert.ok(proxy.includes(token), `adbproxy missing ${token}`);
+  }
+  const daemon = read("core/src/daemon.rs");
+  for (const token of ['"adb-grant"', '"adb-revoke"', '"adb-grants"', '"pair-accept"', "cleanup_grants", "fn open_login_url", "fn normalize_invite_url"]) {
+    assert.ok(daemon.includes(token), `daemon missing ${token}`);
+  }
+  const status = read("core/src/status.rs");
+  for (const field of ["grantMode", "grants", "adb_grants_file"]) {
+    assert.ok(status.includes(field) || read("core/src/paths.rs").includes(field), `missing ${field}`);
+  }
+  assert.match(read("core/src/paths.rs"), /adb_grants_file/);
+  assert.match(read("core/src/paths.rs"), /adb_grants_lock/);
+  // Invite helper flow must never inject auto.js (LoginActivity pair extra).
+  assert.match(read("auth-app/src/main/java/com/analyticalcn/tailscalednext/AuthWeb.java"), /injectScript/);
+  assert.match(read("auth-app/src/main/java/com/analyticalcn/tailscalednext/LoginActivity.java"), /getBooleanExtra\("pair", false\)/);
+  assert.match(read("auth-app/assets/auto.js"), /\/admin\/invite/);
+});
+
+test("share-side pair API commands are wired with a 0600 token store", () => {
+  const pair = read("core/src/pair.rs");
+  for (const token of ["tskey-api-", "capture_timeout_stdin", "device-invites", "inviteUrl", "pub fn share", "pub fn list_invites", "pub fn revoke", "pub fn set_token"]) {
+    assert.ok(pair.includes(token), `pair.rs missing ${token}`);
+  }
+  assert.doesNotMatch(pair, /-u\b|Authorization: Bearer \{tok\}.*args/);
+  const daemon = read("core/src/daemon.rs");
+  for (const token of ['"pair-share"', '"pair-share-open"', '"pair-invites"', '"pair-revoke"', '"pair-token-set"', "open_login_page"]) {
+    assert.ok(daemon.includes(token), `daemon missing ${token}`);
+  }
+  const status = read("core/src/status.rs");
+  assert.match(status, /"pair": \{/);
+  assert.match(status, /tokenReady/);
+  const util = read("core/src/util.rs");
+  assert.match(util, /fn capture_timeout_stdin/);
+});

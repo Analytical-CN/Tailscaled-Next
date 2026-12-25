@@ -21,6 +21,15 @@ export const COMMANDS = {
   "adb-usb-on": `${NEXTD} adb-usb-on`,
   "adb-usb-off": `${NEXTD} adb-usb-off`,
   "adb-silent": `${NEXTD} adb-silent`,
+  "adb-grant": `${NEXTD} adb-grant`,
+  "adb-revoke": `${NEXTD} adb-revoke`,
+  "adb-grants": `${NEXTD} adb-grants`,
+  "pair-accept": `${NEXTD} pair-accept`,
+  "pair-share": `${NEXTD} pair-share`,
+  "pair-share-open": `${NEXTD} pair-share-open`,
+  "pair-invites": `${NEXTD} pair-invites`,
+  "pair-revoke": `${NEXTD} pair-revoke`,
+  "pair-token-set": `${NEXTD} pair-token-set`,
   "usb-pref": `${NEXTD} usb-pref`,
   "usb-default": `${NEXTD} usb-default`,
   "lan-auto": `${NEXTD} lan-auto`,
@@ -266,4 +275,94 @@ export function usbPrefLabel(mode) {
 export function usbDefaultCommand(mode) {
   if (!["none", "mtp", "ptp", "midi", "rndis"].includes(mode)) throw new Error("无效的默认 USB 配置");
   return `${COMMANDS["usb-default"]} ${mode}`;
+}
+
+export function adbGrantLabel(mode) {
+  if (mode === "once") return "一次";
+  if (mode === "off") return "关闭";
+  return "长期";
+}
+
+export function adbGrantDescription(mode) {
+  if (mode === "once") {
+    return "一次：新电脑首次连接自动授权，该电脑连接断开时公钥会从 adb_keys 精确删除并标记已失效；再次连接需要重新放行。";
+  }
+  if (mode === "off") {
+    return "关闭：不再自动追加公钥，经本模块 Tailscale 地址进入的 ADB 恢复系统 RSA 弹窗确认。";
+  }
+  return "长期：经本模块 Tailscale 地址进入的新电脑公钥自动追加到 adb_keys 并长期有效，可在下方单独撤销。";
+}
+
+export function adbGrantCommand(mode) {
+  if (!["long", "once", "off"].includes(mode)) throw new Error("无效的授权模式");
+  return `${COMMANDS["adb-grant"]} ${mode}`;
+}
+
+export function adbGrantStateLabel(state) {
+  switch (state) {
+    case "pending":
+      return "待连接";
+    case "active":
+      return "已授权";
+    case "used":
+      return "已失效";
+    case "revoked":
+      return "已撤销";
+    default:
+      return String(state || "未知");
+  }
+}
+
+function validFp(fp) {
+  const s = String(fp ?? "").trim();
+  if (!/^[0-9a-f]{12}$/.test(s)) throw new Error("无效的授权指纹");
+  return s;
+}
+
+export function adbRevokeCommand(fp) {
+  return `${COMMANDS["adb-revoke"]} ${validFp(fp)}`;
+}
+
+export function adbGrantAllowCommand(fp) {
+  return `${COMMANDS["adb-grant"]} allow ${validFp(fp)}`;
+}
+
+export function pairAcceptCommand(input) {
+  const s = String(input ?? "").trim();
+  if (!s) throw new Error("请粘贴邀请链接或邀请码");
+  if (s.length > 512) throw new Error("邀请链接过长");
+  if (!/^[A-Za-z0-9._~:/?#=&%\-]+$/.test(s)) throw new Error("邀请链接或邀请码包含不支持的字符");
+  return `${COMMANDS["pair-accept"]} ${s}`;
+}
+
+export function pairShareCommand(email) {
+  const s = String(email ?? "").trim();
+  if (!s) return COMMANDS["pair-share"];
+  if (s.length > 254 || !/^[A-Za-z0-9._%+\-@]+$/.test(s) || !s.includes("@")) {
+    throw new Error("邮箱格式无效");
+  }
+  return `${COMMANDS["pair-share"]} ${s}`;
+}
+
+export function pairTokenCommand(token) {
+  const s = String(token ?? "").trim();
+  if (!s) throw new Error("请粘贴 tskey-api- 开头的用户 API token");
+  if (s === "clear") return `${COMMANDS["pair-token-set"]} clear`;
+  if (!/^tskey-api-[A-Za-z0-9_-]{12,}$/.test(s)) {
+    throw new Error("token 格式无效（应为 tskey-api- 开头）");
+  }
+  return `${COMMANDS["pair-token-set"]} ${s}`;
+}
+
+export function pairRevokeCommand(id) {
+  const s = String(id ?? "").trim();
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(s)) throw new Error("邀请 ID 格式无效");
+  return `${COMMANDS["pair-revoke"]} ${s}`;
+}
+
+export function pairInviteStateLabel(invite) {
+  if (invite && invite.accepted === true) {
+    return invite.acceptedBy ? `已接受（${invite.acceptedBy}）` : "已接受";
+  }
+  return "待接受";
 }

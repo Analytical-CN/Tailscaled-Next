@@ -41,6 +41,11 @@
   function maybeDone() {
     var href = location.href || '';
     var host = location.hostname || '';
+    // Device-share invite / Accept pages live under /admin/invite; the user
+    // must confirm manually, so never auto-complete or close them here.
+    if (host === 'login.tailscale.com' && (location.pathname || '').indexOf('/admin/invite') === 0) {
+      return false;
+    }
     if (host === 'login.tailscale.com' && href.indexOf('/a/') === -1) {
       var t = (pageText() + ' ' + document.title + ' ' + href).toLowerCase();
       if (t.indexOf('success') >= 0 || t.indexOf('logged in') >= 0 || t.indexOf('tailscale is connected') >= 0 || t.indexOf('you are connected') >= 0) {

@@ -73,9 +73,12 @@ public class LoginActivity extends Activity {
         status = new TextView(this);
         String authUrl = getIntent() != null ? getIntent().getStringExtra("auth_url") : null;
         boolean hasAuthUrl = !TextUtils.isEmpty(authUrl);
-        status.setText(hasAuthUrl
+        boolean pairFlow = getIntent() != null && getIntent().getBooleanExtra("pair", false);
+        status.setText(pairFlow
+                ? "登录助手 · 请登录并点一次 Accept 确认，完成后关闭"
+                : (hasAuthUrl
                 ? "登录助手 · 完成登录后将自动返回"
-                : "登录助手 · 登录一次，保存会话以便以后自动恢复");
+                : "登录助手 · 登录一次，保存会话以便以后自动恢复"));
         status.setTextColor(Color.WHITE);
         status.setTextSize(13.5f);
         LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
@@ -98,6 +101,7 @@ public class LoginActivity extends Activity {
 
         String url = hasAuthUrl ? authUrl : "https://login.tailscale.com/";
         final AuthWeb.BaseClient client = new AuthWeb.BaseClient(null, null);
+        client.injectScript = !pairFlow;
         client.onDone = new Runnable() {
             @Override
             public void run() {
@@ -136,6 +140,7 @@ public class LoginActivity extends Activity {
             if (client != null) {
                 client.done.set(false);
                 client.lastReason = "";
+                client.injectScript = !(intent != null && intent.getBooleanExtra("pair", false));
             }
             webView.loadUrl(url);
         }

@@ -167,6 +167,96 @@
           </div>
           <p id="adbd-hint" class="muted small"></p>
         </div>
+
+        <div class="card" id="pair-card">
+          <div class="card-title">
+            <h2>跨账号调试</h2>
+            <span id="pair-badge" class="pill">—</span>
+          </div>
+          <p class="muted small">两台设备用不同 Tailscale 账号时：先互相分享设备，再连 ADB。先选你的角色：</p>
+          <div id="pair-role" class="segmented" role="tablist" aria-label="我的角色">
+            <button type="button" role="tab" data-pair-role="share" aria-selected="true">我要分享本机</button>
+            <button type="button" role="tab" data-pair-role="accept" aria-selected="false">我要连接对方</button>
+          </div>
+          <div id="pair-pane-share" class="pair-pane">
+            <ol class="pair-steps">
+              <li><b>准备邀请方式</b>：不存 API token 就点「打开分享页」；存了 token 可一键生成链接。</li>
+              <li><b>生成邀请</b>：填对方邮箱（可选）点「生成邀请链接」；或打开分享页后在 Machines 找到本机 <code id="pair-self-name" class="mono">—</code> → Share → Copy invite link。</li>
+              <li><b>发给对方</b>：点「复制」把链接发给对方。</li>
+              <li><b>对方接受后</b>：对方首次连入会出现在「已授权主机」，可随时撤销。</li>
+            </ol>
+          <div class="label">分享本机</div>
+          <div id="pair-share-no-token">
+            <p class="muted small">未保存 API token：点下面按钮用登录助手打开 Tailscale 管理页（已登录会话），在 Machines 里找到本机 → Share → Copy invite link，复制后关闭窗口。</p>
+            <button id="pair-share-open" class="btn small" type="button" data-act="pair-share-open">打开分享页</button>
+          </div>
+          <div id="pair-share-token" hidden>
+            <div class="adbd-row">
+              <input id="pair-share-email" class="input" type="email" placeholder="对方邮箱（可选，留空只生成链接）" aria-label="对方邮箱" autocomplete="off">
+              <button id="pair-share-btn" class="btn small" type="button" data-act="pair-share">生成邀请链接</button>
+              <button id="pair-invites-btn" class="btn small" type="button" data-act="pair-invites">刷新邀请</button>
+            </div>
+            <div id="pair-share-result" class="adbd-row" hidden>
+              <input id="pair-invite-url" class="input mono" type="text" readonly aria-label="邀请链接">
+              <button id="pair-copy-invite" class="btn small" type="button" data-act="copy-invite">复制</button>
+            </div>
+            <div id="pair-invite-list" class="grants-list"></div>
+          </div>
+          <p id="pair-share-hint" class="muted small"></p>
+          <details class="pair-token-box">
+            <summary class="muted small">API token 设置（可选，Owner 级，最多 90 天）</summary>
+            <div class="adbd-row">
+              <input id="pair-token-input" class="input" type="password" placeholder="tskey-api-…" aria-label="Tailscale 用户 API token" autocomplete="off">
+              <button id="pair-token-save" class="btn small" type="button" data-act="pair-token-save">保存</button>
+              <button id="pair-token-clear" class="btn small" type="button" data-act="pair-token-clear">清除</button>
+            </div>
+            <p class="muted small">token 只存设备私有目录（0600），不写日志与状态；可在 Tailscale Keys 页随时撤销。保存后可一键生成邀请链接与复制；不保存就用上面的「打开分享页」。</p>
+          </details>
+          </div>
+          <div id="pair-pane-accept" class="pair-pane" hidden>
+            <ol class="pair-steps">
+              <li><b>拿到邀请</b>：对方发来的 <code>login.tailscale.com/admin/invite/…</code> 链接或邀请码。</li>
+              <li><b>粘到下面点「打开确认页」</b>：会打开登录助手，未登录先登录。</li>
+              <li><b>在页面点一次 Accept</b>，然后关闭窗口。</li>
+              <li><b>让对方电脑连接</b>：<code>adb connect &lt;本机尾网 IP&gt;:5354</code>（完整命令见上方「维持 ADB 调试」）。</li>
+            </ol>
+          <div class="label" for="pair-invite-input">接受邀请</div>
+          <div class="adbd-row">
+            <input id="pair-invite-input" class="input" type="text" inputmode="url" placeholder="https://login.tailscale.com/admin/invite/… 或邀请码" aria-label="邀请链接或邀请码" autocomplete="off">
+            <button id="pair-accept-btn" class="btn small" type="button" data-act="pair-accept">打开确认页</button>
+          </div>
+          <p id="pair-accept-hint" class="muted small"></p>
+          </div>
+          <div class="adb-silent-block">
+            <div class="label">Tailscale 授权模式（仅对经本模块 Tailscale 地址进入的 ADB 生效，点选即应用）</div>
+            <div id="adb-grant-options" class="segmented" role="radiogroup" aria-label="ADB 授权模式">
+              <button type="button" role="radio" data-grant="long" aria-checked="true">长期</button>
+              <button type="button" role="radio" data-grant="once" aria-checked="false">一次</button>
+              <button type="button" role="radio" data-grant="off" aria-checked="false">关闭</button>
+            </div>
+            <p id="adb-grant-desc" class="muted small"></p>
+            <div id="adb-grant-warn" class="pair-warn" hidden>
+              <p class="small">当前静默调试为「一律允许」：adbd 已关闭认证，连接不需要公钥，三档授权模式与撤销都不生效。跨账号调试请改用「仅特权（Tailscale）」。</p>
+              <button id="adb-grant-switch" class="btn small" type="button" data-act="switch-privileged">切到仅特权</button>
+            </div>
+          </div>
+          <div class="label">已授权主机</div>
+          <div id="adb-grants-list" class="grants-list"></div>
+          <p id="adb-grants-hint" class="muted small"></p>
+          <details class="pair-token-box" id="pair-faq">
+            <summary class="muted small">须知与常见问题</summary>
+            <ul class="pair-faq-list muted small">
+              <li>对方需要有自己的 Tailscale 账号，且和你不属于同一个 tailnet（同一账号的两台设备不需要分享）。</li>
+              <li>被分享的设备只对接受者个人可见；接受者名下的所有设备都能连本机 5354。ACL 请按对方邮箱精确放行，不要用 <code>autogroup:shared</code>。</li>
+              <li>邀请默认 30 天后过期；想彻底断开分享，到 Tailscale 管理页 Machines → Share → Revoke。</li>
+              <li>授权模式：<b>长期</b> 首次连接自动写入公钥并长期有效；<b>一次</b> 断开即从 adb_keys 删除该公钥，重连被拒，需在「已授权主机」点放行；<b>关闭</b> 恢复系统弹窗。</li>
+              <li>撤销只影响新连接；已建立的连接要关闭「维持 ADB 调试」或重启 adbd 才会断开。</li>
+              <li>静默调试选「一律允许」时 adbd 关闭认证，连接不需要公钥，授权模式与撤销都失效（功能仍能用，但无准入控制）；跨账号调试建议选「仅特权（Tailscale）」。</li>
+              <li>邀请确认页若要求管理员批准，需等对方账号管理员通过后才生效。</li>
+              <li>API token 存设备私有目录（0600），不写日志与状态；可在 Tailscale Keys 页随时撤销。</li>
+            </ul>
+          </details>
+        </div>
       </section>
 
       <section id="page-settings" class="page" aria-label="设置" hidden>

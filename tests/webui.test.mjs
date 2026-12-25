@@ -17,6 +17,8 @@ test("command whitelist is fixed and rooted at nextd", () => {
     "web-ensure", "web-restart", "auth-open", "auth-url", "auth-retry",
     "auto-auth-on", "auto-auth-off", "adbd-on", "adbd-off", "adbd-port",
     "adb-usb-on", "adb-usb-off", "adb-silent",
+    "adb-grant", "adb-revoke", "adb-grants", "pair-accept",
+    "pair-share", "pair-share-open", "pair-invites", "pair-revoke", "pair-token-set",
     "usb-pref", "usb-default",
     "lan-auto", "lan-local", "lan-tailscale",
     "engine-status", "engine-check", "engine-prepare", "engine-apply", "engine-reset",
@@ -339,7 +341,8 @@ test("about card shows a compact bright support entry that opens the WeChat QR s
   assert.deepEqual([...buf.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
   assert.equal(buf.readUInt32BE(16), 660);
   assert.equal(buf.readUInt32BE(20), 660);
-  assert.equal(crypto.createHash("md5").update(buf).digest("hex"), "acd96286e938ebe7c9eff34e6b0e1c20");
+  // 2026-12-25 换新微信商户收款码：从 1308×1781 原图裁出二维码区（556×556 + 四边 52px 白边），与旧图同布局
+  assert.equal(crypto.createHash("md5").update(buf).digest("hex"), "8034007390a401f576a0968b1e93c40c");
 
   const settings = indexHtml.slice(indexHtml.indexOf('id="page-settings"'), indexHtml.indexOf("</main>"));
   assert.doesNotMatch(settings, /id="donate-card"/);
@@ -407,4 +410,96 @@ test("status page shows the coarse diagnosis label from status.diagnosis", () =>
   assert.match(appJs, /status\?\.diagnosis/);
   assert.match(appJs, /diagCell\.textContent = diag\?\.label/);
   assert.match(appJs, /diagCell\.title = diag\?\.summary/);
+});
+
+test("cross-account ADB card and grant commands are wired", () => {
+  assert.match(indexHtml, /id="pair-card"/);
+  assert.match(indexHtml, /id="pair-invite-input"/);
+  assert.match(indexHtml, /id="adb-grant-options"/);
+  assert.match(indexHtml, /id="adb-grants-list"/);
+  assert.match(appJs, /pairAcceptCommand/);
+  assert.match(appJs, /adbGrantCommand/);
+  assert.match(appJs, /adbRevokeCommand/);
+  assert.match(appJs, /adbGrantAllowCommand/);
+  assert.match(appJs, /"apply-adb-grant"/);
+  assert.match(appJs, /"pair-accept"/);
+  assert.equal(logic.adbGrantCommand("long"), `${logic.NEXTD} adb-grant long`);
+  assert.equal(logic.adbGrantCommand("once"), `${logic.NEXTD} adb-grant once`);
+  assert.equal(logic.adbGrantCommand("off"), `${logic.NEXTD} adb-grant off`);
+  assert.throws(() => logic.adbGrantCommand("bogus"));
+  assert.equal(logic.adbRevokeCommand("0123456789ab"), `${logic.NEXTD} adb-revoke 0123456789ab`);
+  assert.throws(() => logic.adbRevokeCommand("not-a-fp"));
+  assert.equal(logic.adbGrantAllowCommand("0123456789ab"), `${logic.NEXTD} adb-grant allow 0123456789ab`);
+  assert.throws(() => logic.adbGrantAllowCommand("x; rm -rf"));
+  assert.equal(logic.adbGrantLabel("once"), "一次");
+  assert.equal(logic.adbGrantLabel("off"), "关闭");
+  assert.equal(logic.adbGrantLabel("long"), "长期");
+  assert.equal(logic.adbGrantStateLabel("pending"), "待连接");
+  assert.equal(logic.adbGrantStateLabel("used"), "已失效");
+  assert.match(logic.adbGrantDescription("once"), /删除/);
+  assert.match(logic.adbGrantDescription("off"), /弹窗/);
+});
+
+test("pair-accept input is validated before reaching the shell", () => {
+  const url = "https://login.tailscale.com/admin/invite/abc123XYZ";
+  assert.equal(logic.pairAcceptCommand(url), `${logic.NEXTD} pair-accept ${url}`);
+  assert.equal(logic.pairAcceptCommand("abc123XYZ"), `${logic.NEXTD} pair-accept abc123XYZ`);
+  assert.throws(() => logic.pairAcceptCommand(""));
+  assert.throws(() => logic.pairAcceptCommand("   "));
+  assert.throws(() => logic.pairAcceptCommand("abc; rm -rf /"));
+  assert.throws(() => logic.pairAcceptCommand("abc $(id)"));
+  assert.throws(() => logic.pairAcceptCommand("abc\ndef"));
+});
+
+test("share-side invite controls and token validation are wired", () => {
+  assert.match(indexHtml, /id="pair-share-no-token"/);
+  assert.match(indexHtml, /id="pair-share-token"/);
+  assert.match(indexHtml, /id="pair-share-btn"/);
+  assert.match(indexHtml, /id="pair-share-open"/);
+  assert.match(indexHtml, /id="pair-invite-url"/);
+  assert.match(indexHtml, /id="pair-copy-invite"/);
+  assert.match(indexHtml, /id="pair-token-input"/);
+  assert.match(appJs, /pairShareCommand/);
+  assert.match(appJs, /pairTokenCommand/);
+  assert.match(appJs, /pairRevokeCommand/);
+  assert.match(appJs, /"copy-invite"/);
+  assert.equal(logic.pairShareCommand(""), `${logic.NEXTD} pair-share`);
+  assert.equal(logic.pairShareCommand("a.b@example.com"), `${logic.NEXTD} pair-share a.b@example.com`);
+  assert.throws(() => logic.pairShareCommand("a;rm@example.com"));
+  assert.throws(() => logic.pairShareCommand("not-an-email"));
+  const tok = `tskey-api-${"A".repeat(24)}`;
+  assert.equal(logic.pairTokenCommand(tok), `${logic.NEXTD} pair-token-set ${tok}`);
+  assert.equal(logic.pairTokenCommand("clear"), `${logic.NEXTD} pair-token-set clear`);
+  assert.throws(() => logic.pairTokenCommand(""));
+  assert.throws(() => logic.pairTokenCommand("tskey-client-abc"));
+  assert.throws(() => logic.pairTokenCommand("tskey-api-abc; id"));
+  assert.equal(logic.pairRevokeCommand("12347"), `${logic.NEXTD} pair-revoke 12347`);
+  assert.throws(() => logic.pairRevokeCommand("12 34"));
+  assert.equal(logic.pairInviteStateLabel({ accepted: false }), "待接受");
+  assert.equal(logic.pairInviteStateLabel({ accepted: true }), "已接受");
+  assert.equal(logic.pairInviteStateLabel({ accepted: true, acceptedBy: "x@y" }), "已接受（x@y）");
+});
+
+test("cross-account guide splits roles with step lists and a FAQ", () => {
+  assert.match(indexHtml, /id="pair-role"/);
+  assert.match(indexHtml, /id="pair-pane-share"/);
+  assert.match(indexHtml, /id="pair-pane-accept"/);
+  assert.match(indexHtml, /id="pair-faq"/);
+  assert.match(indexHtml, /class="pair-steps"/);
+  assert.match(indexHtml, /class="pair-faq-list/);
+  assert.match(appJs, /function applyPairRole/);
+  assert.match(appJs, /data-pair-role/);
+  assert.match(appJs, /tsnext\.pairRole/);
+  assert.match(css, /#pair-role/);
+  assert.match(css, /\.pair-steps/);
+});
+
+test("grant-mode warning lives in the grant block with a one-click privileged switch", () => {
+  assert.match(indexHtml, /id="adb-grant-warn"/);
+  assert.match(indexHtml, /id="adb-grant-switch"/);
+  assert.match(indexHtml, /data-act="switch-privileged"/);
+  assert.match(appJs, /switch-privileged/);
+  assert.match(appJs, /silentAll/);
+  assert.match(appJs, /adb-grant-warn/);
+  assert.match(css, /\.pair-warn/);
 });

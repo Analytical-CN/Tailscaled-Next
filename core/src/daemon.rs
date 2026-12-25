@@ -362,6 +362,8 @@ struct Daemon {
     adb_proxy_backend: u16,
     adb_proxy_backoff_secs: u64,
     adb_proxy_next_restart_at: u64,
+    /// Next throttle window for dropping stale `once` ADB grants.
+    adb_grants_cleanup_at: u64,
     adb_policy_error: String,
     /// Serialized runtime.json without `updatedAt`; unchanged ticks skip the
     /// atomic write so a quiet daemon stops rewriting flash every 10 s.
@@ -1281,17 +1283,74 @@ impl Daemon {
     }
 
     fn open_login_visible(&mut self) -> Result<Value, String> {
+        self.open_login_with(None, false, "已打开登录助手，请完成登录后关闭窗口")
+    }
+
+    /// Open the login helper on an arbitrary URL (used by `pair-accept`).
+    /// `pair` tells the helper not to inject the auto-login script so the
+    /// invite/Accept page is never auto-completed or auto-closed.
+    fn open_login_url(&mut self, url: &str) -> Result<Value, String> {
+        self.open_login_with(
+            Some(url),
+            true,
+            "已打开登录助手，请登录后在页面点一次 Accept 确认，然后关闭窗口",
+        )
+    }
+
+    /// Open a Tailscale admin page in the helper WebView (no auto.js).
+    fn open_login_page(&mut self, url: &str, message: &str) -> Result<Value, String> {
+        self.open_login_with(Some(url), true, message)
+    }
+
+    /// Accept either a full `https://login.tailscale.com/admin/invite/<code>`
+    /// URL or a bare invite code; reject anything else.
+    fn normalize_invite_url(raw: &str) -> Result<String, String> {
+        let raw = raw.trim();
+        if raw.is_empty() {
+            return Err("缺少邀请链接或邀请码".into());
+        }
+        if raw.starts_with("https://") || raw.starts_with("http://") {
+            let rest = raw
+                .strip_prefix("https://")
+                .or_else(|| raw.strip_prefix("http://"))
+                .unwrap_or("");
+            let (host, path) = match rest.find('/') {
+                Some(i) => (&rest[..i], &rest[i..]),
+                None => (rest, ""),
+            };
+            if !host.eq_ignore_ascii_case("login.tailscale.com") || !path.starts_with("/admin/invite/") {
+                return Err("只接受 login.tailscale.com/admin/invite/... 的邀请链接".into());
+            }
+            let code = path["/admin/invite/".len()..]
+                .split(|c| c == '?' || c == '#')
+                .next()
+                .unwrap_or("");
+            if code.is_empty() || !code.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+                return Err("邀请链接格式无效".into());
+            }
+            return Ok(format!("https://login.tailscale.com/admin/invite/{code}"));
+        }
+        if raw.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+            return Ok(format!("https://login.tailscale.com/admin/invite/{raw}"));
+        }
+        Err("邀请码格式无效（只允许字母、数字、-、_）".into())
+    }
+
+    fn open_login_with(&mut self, url_override: Option<&str>, pair: bool, opened_msg: &str) -> Result<Value, String> {
         if !self.helper_installed() {
             return Err("未安装登录助手".into());
         }
-        let url = self
-            .last_status
-            .as_ref()
-            .and_then(|s| s.get("AuthURL"))
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .map(String::from)
-            .or_else(|| self.ensure_auth_url());
+        let url = match url_override {
+            Some(u) => Some(u.to_string()),
+            None => self
+                .last_status
+                .as_ref()
+                .and_then(|s| s.get("AuthURL"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .or_else(|| self.ensure_auth_url()),
+        };
         let url_owned = url.unwrap_or_default();
         let action = format!("{}.OPEN", self.cfg.auth_package);
         let comp = format!("{}/.LoginActivity", self.cfg.auth_package);
@@ -1304,6 +1363,11 @@ impl Daemon {
             args.push("auth_url");
             args.push(&url_owned);
         }
+        if pair {
+            args.push("--ez");
+            args.push("pair");
+            args.push("true");
+        }
         let (code, out, err) = util::capture_timeout(8, Self::am_bin(), &args)?;
         let combined = format!("{} {}", out.trim(), err.trim());
         let launched = code == 0
@@ -1312,7 +1376,7 @@ impl Daemon {
             && !combined.contains("Exception")
             && !combined.contains("Permission Denial");
         if launched {
-            return Ok(json!({"ok": true, "message": "已打开登录助手，请完成登录后关闭窗口"}));
+            return Ok(json!({"ok": true, "message": opened_msg}));
         }
         log_info(&format!("helper activity start via am failed: {}", util::redact_line(&combined)));
         // Re-enable the hidden launcher alias, then try monkey once. If monkey is
@@ -1325,7 +1389,7 @@ impl Daemon {
             &["-p", &self.cfg.auth_package, "-c", "android.intent.category.LAUNCHER", "1"],
         ) {
             if mcode == 0 && mout.contains("Events injected: 1") {
-                return Ok(json!({"ok": true, "message": "已打开登录助手，请完成登录后关闭窗口"}));
+                return Ok(json!({"ok": true, "message": opened_msg}));
             }
         }
         Ok(json!({
@@ -1679,6 +1743,90 @@ impl Daemon {
                     "已关闭静默调试，恢复系统 RSA 授权弹窗".into()
                 };
                 json!({"ok": true, "message": msg, "adbSilent": mode})
+            }
+            "adb-grant" => {
+                let raw = value.get("arg").and_then(Value::as_str).unwrap_or("").trim();
+                let mut parts = raw.split_whitespace();
+                let first = parts.next().unwrap_or("");
+                if first == "allow" {
+                    let fp = parts.next().unwrap_or("");
+                    match crate::adbproxy::allow_fp(fp) {
+                        Ok(m) => json!({"ok": true, "message": m}),
+                        Err(e) => json!({"ok": false, "message": e}),
+                    }
+                } else {
+                    match crate::adbproxy::set_grant_mode(first) {
+                        Ok(m) => json!({"ok": true, "message": format!("授权模式已设为 {m}"), "grantMode": m}),
+                        Err(e) => json!({"ok": false, "message": e}),
+                    }
+                }
+            }
+            "adb-revoke" => {
+                let fp = value.get("arg").and_then(Value::as_str).unwrap_or("").trim();
+                match crate::adbproxy::revoke_fp(fp) {
+                    Ok(m) => json!({"ok": true, "message": m}),
+                    Err(e) => json!({"ok": false, "message": e}),
+                }
+            }
+            "adb-grants" => {
+                let grants = crate::adbproxy::list_grants();
+                json!({"ok": true, "message": "ok", "grants": grants})
+            }
+            "pair-accept" => {
+                let raw = value.get("arg").and_then(Value::as_str).unwrap_or("").trim();
+                let url = match Self::normalize_invite_url(raw) {
+                    Ok(u) => u,
+                    Err(e) => return json!({"ok": false, "message": e}),
+                };
+                match self.open_login_url(&url) {
+                    Ok(v) => v,
+                    Err(e) => json!({"ok": false, "message": e}),
+                }
+            }
+            "pair-share-open" => match self.open_login_page(
+                "https://login.tailscale.com/admin/machines",
+                "已打开 Tailscale 管理页，请找到本机点 Share → Copy invite link，复制后关闭窗口",
+            ) {
+                Ok(v) => v,
+                Err(e) => json!({"ok": false, "message": e}),
+            },
+            "pair-token-set" => {
+                let raw = value.get("arg").and_then(Value::as_str).unwrap_or("");
+                match crate::pair::set_token(raw) {
+                    Ok(m) => {
+                        log_info("pair api token updated");
+                        json!({"ok": true, "message": m})
+                    }
+                    Err(e) => json!({"ok": false, "message": e}),
+                }
+            }
+            "pair-share" => {
+                let email = value
+                    .get("arg")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                match crate::pair::share(email) {
+                    Ok(v) => json!({
+                        "ok": true,
+                        "message": "已生成邀请链接（只显示这一次，请复制发给对方）",
+                        "inviteUrl": v.get("inviteUrl").cloned().unwrap_or(Value::Null),
+                        "inviteId": v.get("inviteId").cloned().unwrap_or(Value::Null),
+                        "email": v.get("email").cloned().unwrap_or(Value::Null),
+                    }),
+                    Err(e) => json!({"ok": false, "message": e}),
+                }
+            }
+            "pair-invites" => match crate::pair::list_invites() {
+                Ok(v) => json!({"ok": true, "message": "ok", "invites": v}),
+                Err(e) => json!({"ok": false, "message": e}),
+            },
+            "pair-revoke" => {
+                let id = value.get("arg").and_then(Value::as_str).unwrap_or("");
+                match crate::pair::revoke(id) {
+                    Ok(m) => json!({"ok": true, "message": m}),
+                    Err(e) => json!({"ok": false, "message": e}),
+                }
             }
             "adbd-on" => {
                 if let Err(e) = config::save_adbd_keep(true) {
@@ -2301,6 +2449,11 @@ impl Daemon {
         }
         // adbd maintenance is independent of the Tailscale backend state.
         self.adbd_tick(now);
+        // Drop stale `once` ADB grants (pending keys that were never used).
+        if now >= self.adb_grants_cleanup_at {
+            crate::adbproxy::cleanup_grants();
+            self.adb_grants_cleanup_at = now + 30;
+        }
         // Ensure tailscaled is running with bounded restart backoff.
         if self.tailscaled.is_none() {
             if self.next_restart_at == 0 {
@@ -2672,6 +2825,7 @@ pub fn run(boot: bool) -> i32 {
         adb_proxy_backend: 0,
         adb_proxy_backoff_secs: 1,
         adb_proxy_next_restart_at: 0,
+        adb_grants_cleanup_at: 0,
         adb_policy_error: String::new(),
         runtime_key: String::new(),
         last_dns_check_at: 0,
@@ -2805,6 +2959,9 @@ pub fn cli_command(cmd: &str, extra: Option<&str>) -> i32 {
         "auth-url" => (15_000, true),
         "auth-open" | "auth-retry" | "auto-auth-on" | "auto-auth-off" | "adbd-on" | "adbd-off" | "adbd-port"
         | "adb-usb-on" | "adb-usb-off" | "adb-silent" | "migrate-state" | "shutdown" | "ping" => (20_000, false),
+        "adb-grant" | "adb-revoke" | "pair-accept" | "pair-token-set" | "pair-revoke" | "pair-share-open" => (20_000, false),
+        "adb-grants" => (15_000, true),
+        "pair-share" | "pair-invites" => (40_000, true),
         _ => {
             eprintln!("未知命令：{cmd}");
             return 2;
